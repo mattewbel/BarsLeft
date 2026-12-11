@@ -1,0 +1,51 @@
+# Notes for AI coding assistants (Codex, Claude Code, Gemini, ...)
+
+The user of this folder may ask you to customize Bars Left (an AI usage tray icon). Read this first.
+
+## Files
+- `usage-tray.ps1`: the whole app (Windows PowerShell 5.1 + WinForms). Comments are in Korean.
+- `Start-BarsLeft.cmd`: launcher (starts the script with no console window). Keep it ASCII.
+- `README.md`: user guide (Korean, then English).
+- `AGENTS.md` (this file); `CLAUDE.md` and `GEMINI.md` just import it for Claude Code / Gemini CLI.
+
+## Rules that break the app if ignored
+1. **Save `usage-tray.ps1` as UTF-8 *with BOM*.** PowerShell 5.1 reads a BOM-less file in the
+   system ANSI code page, so the Korean strings get garbled and the script may not even parse.
+   In PowerShell: `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $true))`.
+2. **Target Windows PowerShell 5.1**, not PowerShell 7. No `??`, `?.`, ternary `? :`, `&&`/`||`,
+   `ForEach-Object -Parallel`, or `-AsHashtable`.
+3. The UI thread must never wait on a CLI. CLIs run in the background runspace pool via
+   `Start-Refresh`, with a hard timeout and process-tree kill (`Read-Cli`).
+4. After every change run the self-test and expect `SELFTEST OK`:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File usage-tray.ps1 -SelfTest`
+   It checks the parsers, text formatting and icon cell layout only, not the tray, menus or autostart,
+   so also try the app itself (next step).
+5. To try the change: quit the running tray from its menu (**Quit** / **종료**), then double-click
+   `Start-BarsLeft.cmd`. Only one copy can run at a time.
+
+## Map of `usage-tray.ps1` (search for the `# ----------` section headers)
+- **Background part (`$lib`)**: `Get-ClaudeUsage`, `Get-CodexUsage`, `Get-AgyUsage` run each CLI
+  (via `Start-Cli` / `Read-Cli`); `Convert-ClaudeUsage`, `Convert-CodexUsage`, `Convert-AgyUsage` parse
+  the output into objects `{ Window = '5h' | 'week' | 'Nh' | 'Nm'; Name; Left (0-100); Reset }`.
+  If a CLI changes its output format, fix the matching `Convert-*` function and extend `-SelfTest`.
+  `$lib` runs in a separate background runspace: code inside it cannot use anything defined outside
+  it (`$settings`, `Write-Log`, WinForms objects). Pass values in as arguments instead.
+- **Settings and strings**: `$settings` (defaults), `$allowed` (valid values; anything else in
+  `settings.json` is ignored), `$L` (all menu text, `ko` and `en`). Add new text to both languages.
+- **`$tools`** (in the tray app part): one entry per tool, with its command, fallback install path,
+  parser function and bar color. To add a tool: write a `Get-XxxUsage` parser in `$lib`, add an
+  entry to `$tools`, and add `fillXxx` / `emptyXxx` / `basisXxx` keys to `$settings` and `basisXxx` to `$allowed`.
+  Bar order, menus and the tooltip follow `Get-Order` automatically. Tool names must be letters only
+  (the saved `order` setting accepts `[A-Za-z,]`), and the order menu lists every permutation, which
+  is fine for 3-4 tools but not for many more.
+- **Icon drawing**: `Get-Cells` (cell layout), `Get-EmptyColor` (empty-cell color schemes),
+  `New-IconBitmap`, `Update-Icon`.
+- **Menu**: `Build-Menu` (settings menu), `Get-DataLines` / `Show-Lines` (usage lines at the top).
+- **Refresh**: poll timer, 1-minute clock timer, `Start-Refresh`.
+
+## Redistributing a modified version
+Codex usage is read through `codex app-server`. OpenAI does not permit app-server authentication in commercial or hosted services, so keep derivatives personal / free open source, or switch Codex to an officially supported method.
+
+## Data
+User settings and the log are in `%APPDATA%\AIUsageTray` (`settings.json`, `log.txt`).
+The app never sends data anywhere itself and never reads credential files; keep it that way.

@@ -1,0 +1,829 @@
+﻿# Bars Left (AI 사용량 트레이 / AI usage tray)
+# Copyright (c) 2026 mattewbel. MIT License (LICENSE 파일 참고)
+# 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
+# 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
+param([switch]$SelfTest)
+$version = '1.0.0'
+
+# ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
+$lib = @'
+function New-Usage([string]$window, [string]$name, $left, $reset) {
+    [pscustomobject]@{ Window = $window; Name = $name; Left = [int][math]::Min(100, [math]::Max(0, [math]::Round([double]$left))); Reset = $reset }
+}
+
+function Convert-ClaudeUsage([string]$text) {
+    foreach ($line in $text -split "`r?`n") {
+        # 가운뎃점(·)이 깨져 들어와도 되게 .*? 로 건너뜀
+        if ($line -match '^\s*Current (session|week)(?: \((.+)\))?: (\d+(?:\.\d+)?)% used.*?resets (.+?)(?: \([^)]*\))?\s*$') {
+            $name = if ($Matches[2] -and $Matches[2] -ne 'all models') { $Matches[2] } else { '' }
+            $window = if ($Matches[1] -eq 'session') { '5h' } else { 'week' }
+            $used = [double]$Matches[3]; $reset = $Matches[4]
+            try {
+                $r = [datetime]::ParseExact($reset, [string[]]@('MMM d, h:mmtt', 'MMM d, htt', 'h:mmtt', 'htt'), [cultureinfo]'en-US', 'AllowWhiteSpaces')
+                # 날짜 없는 "3pm"은 이미 지났으면 내일, 연도 없는 "Jan 2"는 지났으면 내년
+                if ($reset -match '^[A-Za-z]{3} ') { if ($r -lt (Get-Date).AddDays(-1)) { $r = $r.AddYears(1) } elseif ($r -gt (Get-Date).AddDays(300)) { $r = $r.AddYears(-1) } } elseif ($r -lt (Get-Date)) { $r = $r.AddDays(1) }
+                $reset = $r
+            } catch {}
+            New-Usage $window $name (100 - $used) $reset
+        }
+    }
+}
+
+function Convert-CodexUsage($msg) {   # $msg: JSON-RPC 응답(해석된 객체)
+    $rl = $msg.result.rateLimits
+    foreach ($w in @($rl.primary, $rl.secondary)) {
+        if ($null -eq $w -or $null -eq $w.usedPercent) { continue }
+        $window = switch ($w.windowDurationMins) { 300 { '5h' } 10080 { 'week' } default { if (-not $w.windowDurationMins) { '' } elseif ($w.windowDurationMins % 60) { "$($w.windowDurationMins)m" } else { "$($w.windowDurationMins / 60)h" } } }
+        $reset = if ($w.resetsAt) { [DateTimeOffset]::FromUnixTimeSeconds([long]$w.resetsAt).LocalDateTime } else { $null }
+        New-Usage $window '' (100 - [double]$w.usedPercent) $reset
+    }
+}
+
+function Convert-AgyUsage([string]$text) {
+    foreach ($line in $text -split "`r?`n") {
+        $f = $line -split "`t"
+        if ($f.Count -lt 3 -or $f[2] -notmatch '(\d+(?:\.\d+)?)\s*%') { continue }
+        $left = $Matches[1]
+        $group = if ($f[0] -like 'Gemini*') { 'Gemini' } elseif ($f[0] -like 'Claude*') { 'Claude/GPT' } else { $f[0].Trim() }
+        $window = if ($f[1] -like 'Weekly*') { 'week' } elseif ($f[1] -like 'Five Hour*') { '5h' } else { $f[1].Trim() }
+        $reset = $null
+        if ($f.Count -ge 4 -and $f[3].Trim()) { try { $reset = [datetime]$f[3].Trim() } catch {} }
+        New-Usage $window $group $left $reset
+    }
+}
+
+# 못 읽었을 때 이유를 담은 객체
+function Test-Usage($u, [string]$raw) {
+    if ($u.Count) { return $u }
+    $code = if ($raw -match 'log ?in|logged|authenticat') { 'login' } elseif ($raw -match '(?i)network|internet|offline|ENOTFOUND|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|socket|getaddrinfo|unreachable|deadline exceeded|connection') { 'net' } else { 'nodata' }
+    [pscustomobject]@{ Error = $code; Detail = $raw }
+}
+
+function Start-Cli([string]$exe, [string]$arguments) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    if ($exe -match '\.(cmd|bat)$') { $psi.FileName = $env:ComSpec; $psi.Arguments = "/d /s /c `"`"$exe`" $arguments`"" }
+    else { $psi.FileName = $exe; $psi.Arguments = $arguments }
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $env:TEMP
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    [Diagnostics.Process]::Start($psi)
+}
+
+function Stop-Cli($p) {
+    try { $p.StandardInput.Close() } catch {}
+    try { if (-not $p.WaitForExit(3000)) { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $p.Id 2>&1 | Out-Null } } catch {}
+    $p.Dispose()
+}
+
+# 끝날 때까지 기다리되 $seconds 넘으면 프로세스 트리째 종료
+function Read-Cli([string]$exe, [string]$arguments, [int]$seconds, $pids, [string]$tool) {
+    $p = Start-Cli $exe $arguments; $pids[$tool] = $p.Id
+    try {
+        $p.StandardInput.Close()
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()   # 둘 다 읽어야 버퍼가 차서 멈추지 않음
+        if (-not $p.WaitForExit($seconds * 1000)) { throw 'timeout' }
+        [void]$out.Wait(3000); [void]$err.Wait(3000)   # 자식 프로세스가 출력 파이프를 물고 있어도 무한 대기 안 함
+        "$(if ($out.IsCompleted) { $out.Result })`n$(if ($err.IsCompleted) { $err.Result })"
+    } finally { Stop-Cli $p; $pids.Remove($tool) }
+}
+
+function Get-ClaudeUsage($exe, $pids, $hooksOff) {
+    # 훅 끔: 안 끄면 갱신할 때마다 사용자의 SessionStart 훅이 실행돼 설정을 덮어쓸 수 있음
+    $raw = Read-Cli $exe "-p /usage --no-session-persistence --settings `"$hooksOff`"" 60 $pids 'Claude'
+    Test-Usage @(Convert-ClaudeUsage $raw) $raw
+}
+
+function Get-CodexUsage($exe, $pids) {
+    $p = Start-Cli $exe 'app-server'; $pids['Codex'] = $p.Id
+    try {
+        [void]$p.StandardError.ReadToEndAsync()
+        # PowerShell 5.1은 입력 맨 앞에 BOM을 써 둠 -> 빈 줄을 먼저 보내 그 줄만 버려지게 함
+        $p.StandardInput.WriteLine()
+        $p.StandardInput.WriteLine('{"method":"initialize","id":0,"params":{"clientInfo":{"name":"usage_tray","title":"Bars Left","version":"1.0.0"}}}')
+        $p.StandardInput.WriteLine('{"method":"initialized"}')
+        $p.StandardInput.WriteLine('{"method":"account/rateLimits/read","id":1}')
+        $deadline = (Get-Date).AddSeconds(30)
+        while ($true) {
+            $read = $p.StandardOutput.ReadLineAsync()
+            $ms = [int]($deadline - (Get-Date)).TotalMilliseconds
+            if ($ms -le 0 -or -not $read.Wait($ms)) { throw 'timeout' }
+            if ($null -eq $read.Result) { return Test-Usage @() 'codex app-server exited' }
+            try { $msg = $read.Result | ConvertFrom-Json } catch { continue }
+            if ($msg.id -eq 1) {
+                if ($msg.error) { return [pscustomobject]@{ Error = $(if ($read.Result -match 'auth|login|logged|unauthori|401') { 'login' } elseif ((Test-Usage @() $read.Result).Error -eq 'net') { 'net' } else { 'fail' }); Detail = $read.Result } }
+                return Test-Usage @(Convert-CodexUsage $msg) $read.Result
+            }
+        }
+    } finally { Stop-Cli $p; $pids.Remove('Codex') }
+}
+
+function Get-AgyUsage($exe, $pids) {
+    $raw = Read-Cli $exe 'usage' 30 $pids 'agy'
+    Test-Usage @(Convert-AgyUsage $raw) $raw
+}
+'@
+
+. ([scriptblock]::Create($lib))
+
+# ---------- 설정과 글자 ----------
+$allowed = [ordered]@{
+    lang = 'ko', 'en'; scheme = 'tint', 'luma', 'gray', 'comp', 'light', 'black', 'alpha'; shape = 'full', 'classic'
+    basisCodex = '5h', 'week', 'min'; basisClaude = '5h', 'week', 'min'; basisagy = '5h', 'week', 'min'; interval = 1, 5, 15
+}
+$settings = [ordered]@{
+    lang = $(if ((Get-UICulture).TwoLetterISOLanguageName -eq 'ko') { 'ko' } else { 'en' })
+    scheme = 'tint'; shape = 'full'; basisCodex = '5h'; basisClaude = '5h'; basisagy = '5h'; interval = 5; alert = $true; hidden = ''; order = 'Codex,Claude,agy'; firstRun = $true
+    # 막대 색 (비어 있으면 기본 디자인). palette: 색 선택 창의 '사용자 지정 색' 16칸
+    fillCodex = ''; fillClaude = ''; fillagy = ''; emptyCodex = ''; emptyClaude = ''; emptyagy = ''; palette = ''
+}
+
+$L = @{
+    ko = @{
+        title = 'AI 남은 사용량'; loading = '불러오는 중…'; asof = '{0} 기준'; left = '{0}% 남음'; reset = '({0} 리셋)'; w5h = '5시간'; wweek = '주간'
+        err_timeout = '응답이 없어요 (시간 초과)'; err_fail = '읽기 실패'; err_login = '로그인이 필요해요'; err_net = '인터넷 연결을 확인해 주세요'; m_refresh = '지금 새로고침'; tip_stale = '! 표시: 이번에 못 읽어서 이전 값'
+        err_nodata = '사용량을 못 읽었어요 (구독 로그인 확인, 또는 업데이트 필요)'; stale = '(위 값은 {0} 기준)'
+        none = 'claude · codex · agy 중 설치된 도구가 없어요'; allhidden = '[표시할 도구]에서 도구를 골라 주세요'
+        m_tools = '표시할 도구'; notinst = ' (설치 안 됨)'; m_color = '빈 칸 색'
+        scheme_tint = '같은 색 흐리게 (기본)'; scheme_luma = '같은 색, 밝기 맞춤'; scheme_gray = '회색 통일'
+        scheme_comp = '보색 (반대색)'; scheme_light = '같은 색 밝게'; scheme_black = '검정 (빈 칸 숨김)'; scheme_alpha = '같은 색 반투명 (테마에 맞춤)'
+        m_shape = '아이콘 모양'; shape_full = '꽉 채움'; shape_classic = '클래식 (투명, 여백)'
+        m_basis = '아이콘에 표시할 한도'; basis_5h = '5시간 한도 (없으면 주간)'; basis_week = '주간 한도'; basis_min = '가장 적게 남은 한도'
+        m_interval = '새로고침 간격'; minutes = '{0}분'; m_alert = '20% 아래로 떨어지면 알림'; m_auto = '윈도우 시작 시 실행'; auto_long = '프로그램 폴더 경로가 너무 길어서 자동 시작을 켤 수 없어요. 폴더를 더 짧은 곳(예: 문서\BarsLeft)으로 옮긴 뒤 다시 켜 주세요.'
+        m_order = '막대 순서 (위에서 아래로)'; order_one = '보이는 도구가 하나뿐이에요'
+        m_colors = '막대 색'; c_fill = '채운 칸 색…'; c_empty = '빈 칸 색…'; c_reset = '기본값으로'; c_resetall = '모든 막대 색 기본값으로'
+        m_folder = '설정·로그 폴더 열기 (v{0})'; quit = '종료'; alert_title = '{0} 사용량 {1}% 남음'
+        already = '이미 실행 중이에요. 작업 표시줄 오른쪽(^ 안쪽 포함)의 아이콘을 확인하세요.'
+        first_title = 'Bars Left가 켜졌어요'
+        first_text = '아이콘이 안 보이면 작업 표시줄의 ^ 안을 확인하세요. 항상 보이게 하려면: 설정 > 개인 설정 > 작업 표시줄 > 기타 시스템 트레이 아이콘'
+    }
+    en = @{
+        title = 'AI usage left'; loading = 'Loading…'; asof = 'as of {0}'; left = '{0}% left'; reset = '(resets {0})'; w5h = '5h'; wweek = 'weekly'
+        err_timeout = 'No response (timed out)'; err_fail = 'Read failed'; err_login = 'Login needed'; err_net = 'Check your internet connection'; m_refresh = 'Refresh now'; tip_stale = '! = last known value'
+        err_nodata = "Couldn't read usage (check subscription login, or update needed)"; stale = '(values above from {0})'
+        none = 'None of claude / codex / agy is installed'; allhidden = 'Pick tools under [Tools to show]'
+        m_tools = 'Tools to show'; notinst = ' (not installed)'; m_color = 'Empty cell color'
+        scheme_tint = 'Same color, faded (default)'; scheme_luma = 'Same color, matched brightness'; scheme_gray = 'Gray'
+        scheme_comp = 'Complementary'; scheme_light = 'Same color, light'; scheme_black = 'Black (hide empty cells)'; scheme_alpha = 'Same color, translucent (follows theme)'
+        m_shape = 'Icon style'; shape_full = 'Filled'; shape_classic = 'Classic (transparent, margins)'
+        m_basis = 'Limit shown on icon'; basis_5h = '5-hour limit (weekly if none)'; basis_week = 'Weekly limit'; basis_min = 'Lowest remaining limit'
+        m_interval = 'Refresh every'; minutes = '{0} min'; m_alert = 'Notify when below 20%'; m_auto = 'Start with Windows'; auto_long = 'The app folder path is too long for Windows autostart. Move the folder somewhere shorter (for example Documents\BarsLeft) and try again.'
+        m_order = 'Bar order (top to bottom)'; order_one = 'Only one tool is shown'
+        m_colors = 'Bar colors'; c_fill = 'Filled cell color…'; c_empty = 'Empty cell color…'; c_reset = 'Reset to default'; c_resetall = 'Reset all bar colors'
+        m_folder = 'Open settings/log folder (v{0})'; quit = 'Quit'; alert_title = '{0}: {1}% left'
+        already = 'Already running. Look for the icon at the right end of the taskbar (also inside ^).'
+        first_title = 'Bars Left is running'
+        first_text = "If you can't see the icon, check inside ^ on the taskbar. To always show it: Settings > Personalization > Taskbar > Other system tray icons"
+    }
+}
+function T([string]$k) { $L[$settings.lang][$k] }
+
+function Format-Usage([string]$tool, $u) {
+    $head = $tool.PadRight(8)
+    $win = switch ($u.Window) { '5h' { T 'w5h' } 'week' { T 'wweek' } default { $u.Window } }
+    $reset = if ($u.Reset -is [datetime]) { '   ' + ((T 'reset') -f $u.Reset.ToString('MM\/dd HH:mm')) } elseif ($u.Reset) { '   ' + ((T 'reset') -f $u.Reset) } else { '' }
+    "$head$("$($u.Name) $win".Trim())  $((T 'left') -f $u.Left)$reset"
+}
+
+# 아이콘 칸 배치: 줄 $row 의 5칸 [x, y, 폭, 높이]
+# full: 꽉 채움, 지금 줄어드는 칸($active)만 더 넓게 (여백은 크기에 따라 양옆 0~2px)
+# classic: 투명 배경, 같은 크기 칸을 가운데 정렬 (처음 버전 모양)
+function Get-Cells([int]$size, [string]$shape, [int]$n, [int]$row, [int]$active) {
+    if ($shape -eq 'classic') {
+        $w = [math]::Floor(($size - 4) / 5)
+        $h = [math]::Min([math]::Floor(($size - 2 * ($n - 1)) / $n), [math]::Floor($size * 0.3))
+        $x = [math]::Floor(($size - 5 * $w - 4) / 2)
+        $y = [math]::Floor(($size - $n * $h - 2 * ($n - 1)) / 2) + $row * ($h + 2)
+        foreach ($i in 0..4) { , @(($x + $i * ($w + 1)), $y, $w, $h) }
+        return
+    }
+    $y = [int][math]::Round($row * ($size + 1) / $n); $h = [int][math]::Round(($row + 1) * ($size + 1) / $n) - $y - 1
+    # 지금 칸을 다른 칸의 약 4/3배 폭으로 (125% 아이콘의 3px:4px 비율을 모든 크기에서). 남는 픽셀은 양옆 여백(합쳐 2px까지)
+    $S = $size - 4; $best = $null
+    for ($o = 1; 4 * $o -lt $S; $o++) {
+        for ($a = $o + 1; $a -le $S - 4 * $o; $a++) {
+            $L = $S - 4 * $o - $a; $d = [math]::Abs($a / $o - 4 / 3)
+            if ($L -le 2 -and $d -le 0.35 -and (-not $best -or $d -lt $best[0] -or ($d -eq $best[0] -and $L -lt $best[3]))) { $best = @($d, $o, $a, $L) }
+        }
+    }
+    if ($best) { $widths = @($best[1]) * 5; $widths[$active] = $best[2]; $x = [math]::Floor($best[3] / 2) }
+    else {   # 맞는 조합이 없는 크기(24px 등): 지금 칸 +1px, 모자라면 지금 칸에서 가장 먼 칸 -1px
+        $base = [math]::Floor($S / 5); $left = $S - 5 * $base - 1
+        $widths = @($base) * 5; $widths[$active]++; $x = 0
+        if ($left -lt 0) { $widths[$(if ($active -le 2) { 4 } else { 0 })]-- } else { while ($left -gt 2) { $widths[$active]++; $left-- }; $x = [math]::Floor($left / 2) }
+    }
+    foreach ($i in 0..4) { , @($x, $y, $widths[$i], $h); $x += $widths[$i] + 1 }
+}
+
+if ($SelfTest) {
+    $settings.lang = 'ko'
+    $c = @(Convert-ClaudeUsage "Current session: 48% used 쨌 resets Dec 10, 10:59pm (Asia/Seoul)`nCurrent week (all models): 66% used · resets Dec 13, 3:59am (Asia/Seoul)`nCurrent week (Sonnet only): 10% used · resets Dec 13, 4am (Asia/Seoul)")
+    $f = @($c | ForEach-Object { Format-Usage 'Claude' $_ })
+    if ($c.Count -ne 3 -or $f[0] -notmatch '5시간  52% 남음   \(12/10 22:59' -or $f[1] -notmatch '주간  34% 남음   \(12/13 03:59' -or $f[2] -notmatch 'Sonnet only 주간  90% .*12/13 04:00') { throw "Claude 해석 오류: $($f -join ' | ')" }
+    $x = @(Convert-CodexUsage ('{"id":1,"result":{"rateLimits":{"primary":{"usedPercent":43.5,"windowDurationMins":10080,"resetsAt":1797335211},"secondary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1797335211}}}}' | ConvertFrom-Json))
+    if ($x.Count -ne 2 -or $x[0].Left -ne 56 -or $x[0].Window -ne 'week' -or $x[1].Left -ne 90 -or $x[1].Window -ne '5h') { throw "Codex 해석 오류" }
+    $a = @(Convert-AgyUsage "Gemini Models`tWeekly Limit Remaining`t93%`t2026-12-17T01:08:45Z`nClaude and GPT models`tFive Hour Limit Remaining`t100%`t")
+    $f = @($a | ForEach-Object { Format-Usage 'agy' $_ })
+    if ($a.Count -ne 2 -or $f[0] -notmatch ('Gemini 주간  93% 남음   \(' + ([datetime]'2026-12-17T01:08:45Z').ToString('MM/dd', [cultureinfo]::InvariantCulture)) -or $f[1] -notmatch 'Claude/GPT 5시간  100% 남음$') { throw "agy 해석 오류: $($f -join ' | ')" }
+    if ((Test-Usage @() 'Please run /login').Error -ne 'login' -or (Test-Usage @() 'something else').Error -ne 'nodata') { throw '오류 분류 오류' }
+    if ((Test-Usage @() 'Error: getaddrinfo ENOTFOUND api.example.com').Error -ne 'net' -or (Test-Usage @() 'fetch failed').Error -ne 'net') { throw '인터넷 오류 분류 오류' }
+    if ((New-Usage '5h' '' 150 $null).Left -ne 100 -or (New-Usage '5h' '' -20 $null).Left -ne 0) { throw '남은 양 범위 오류' }
+    $past = (Get-Date).AddHours(-2); $s = $past.ToString('MMM d, h:mmtt', [cultureinfo]'en-US').ToLower()
+    $p = @(Convert-ClaudeUsage "Current session: 10% used · resets $s (Asia/Seoul)")
+    if ($p.Count -ne 1 -or $p[0].Reset.Year -ne $past.Year) { throw "방금 지난 리셋이 내년으로 바뀜: $($p[0].Reset)" }
+    $settings.lang = 'en'
+    if ((Format-Usage 'Codex' $x[1]) -notmatch '^Codex   5h  90% left   \(resets ') { throw "영어 표시 오류: $(Format-Usage 'Codex' $x[1])" }
+    if ((@(Get-Cells 20 'full' 3 0 2) | ForEach-Object { $_[2] }) -join ',' -ne '3,3,4,3,3') { throw '125% 칸 폭이 바뀜' }
+    foreach ($size in 16..48) {   # 사용자 지정 배율이면 18, 22px 같은 크기도 나옴
+        foreach ($n in 1..3) {
+            foreach ($act in 0..4) {
+                for ($r = 0; $r -lt $n; $r++) {
+                    $full = @(Get-Cells $size 'full' $n $r $act)
+                    $cls = @(Get-Cells $size 'classic' $n $r $act)
+                    $last = $full[4]
+                    if ($full.Count -ne 5 -or $full[0][0] -lt 0 -or $size - ($last[0] + $last[2]) -lt 0 -or $full[0][0] + $size - ($last[0] + $last[2]) -gt 2 -or ($full | Where-Object { $_[2] -lt 1 -or $_[3] -lt 1 })) { throw "배치 오류 full $size/$n/$r/$act" }
+                    for ($k = 1; $k -lt 5; $k++) { if ($full[$k][0] -ne $full[$k - 1][0] + $full[$k - 1][2] + 1) { throw "칸 간격 오류 $size/$act" } }
+                    if ($r -eq 0 -and $full[0][1] -ne 0) { throw "배치 오류 full 위 $size/$n" }
+                    if ($r -eq $n - 1 -and $full[0][1] + $full[0][3] -ne $size) { throw "배치 오류 full 아래 $size/$n" }
+                    if ($full[$act][2] -le (@(0..4 | Where-Object { $_ -ne $act } | ForEach-Object { $full[$_][2] }) | Measure-Object -Maximum).Maximum) { throw "쓰는 칸 강조 오류 $size/$act" }
+                    if ($cls | Where-Object { $_[0] -lt 0 -or $_[1] -lt 0 -or $_[0] + $_[2] -gt $size -or $_[1] + $_[3] -gt $size -or $_[2] -lt 1 -or $_[3] -lt 1 }) { throw "배치 오류 classic $size/$n/$r" }
+                }
+            }
+        }
+    }
+    'SELFTEST OK'
+    exit 0
+}
+
+# ---------- 트레이 앱 ----------
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Name Native -Namespace UsageTray -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public static uint IdleMs() { var p = new LASTINPUTINFO(); p.cbSize = 8; GetLastInputInfo(ref p); return (uint)Environment.TickCount - p.dwTime; }'
+
+$dir = Join-Path $env:APPDATA 'AIUsageTray'
+[void](New-Item -ItemType Directory -Force $dir)
+$settingsFile = Join-Path $dir 'settings.json'; $logFile = Join-Path $dir 'log.txt'; $hooksOff = Join-Path $dir 'claude-no-hooks.json'
+try {
+    $saved = Get-Content $settingsFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    foreach ($p in $saved.PSObject.Properties) {
+        if (-not $settings.Contains($p.Name)) { continue }
+        if ($allowed.Contains($p.Name) -and $p.Value -notin $allowed[$p.Name]) { continue }   # 손상되거나 모르는 값은 기본값 유지
+        if ($p.Name -match '^(fill|empty)' -and "$($p.Value)" -notmatch '^(#[0-9A-Fa-f]{6})?$') { continue }
+        if ($p.Name -eq 'order' -and "$($p.Value)" -notmatch '^[A-Za-z,]*$') { continue }
+        if ($p.Name -eq 'palette' -and "$($p.Value)" -notmatch '^[0-9,]*$') { continue }
+        $settings[$p.Name] = $p.Value
+    }
+    if ($saved.basis -eq 'min') { foreach ($n in 'Codex', 'Claude', 'agy') { $settings["basis$n"] = 'min' } }   # 예전 전체 기준 설정 옮김
+} catch {}
+function Save-Settings {   # 쓰다 꺼져도 설정 파일이 깨지지 않게: 임시 파일에 다 쓴 뒤 한 번에 바꿔치기 (Move-Item -Force는 기존 파일을 먼저 지움)
+    try {
+        [pscustomobject]$settings | ConvertTo-Json | Set-Content "$settingsFile.tmp" -Encoding UTF8 -ErrorAction Stop
+        if (Test-Path $settingsFile) { [IO.File]::Replace("$settingsFile.tmp", $settingsFile, [NullString]::Value) } else { Move-Item "$settingsFile.tmp" $settingsFile }
+    } catch { Write-Log "설정 저장 실패: $_" }
+}
+function Write-Log([string]$msg) {
+    try {
+        if ((Test-Path $logFile) -and (Get-Item $logFile).Length -gt 200KB) { Move-Item $logFile "$logFile.old" -Force }
+        $msg = ($msg -replace ('(?i)' + ([regex]::Escape($env:USERPROFILE) -replace '\\\\', '[\\/]+')), '%USERPROFILE%' -replace '\S+@\S+\.\S+', '<email>' -replace '(?i)\b(sk|pk|rk|ghp|gho|ghu|github_pat|xox[abpr])[-_][A-Za-z0-9_\-]{12,}', '<secret>' -replace '(?i)(bearer\s+|(token|api[_-]?key)["\s]*[:=]\s*"?)[^\s",]+', '$1<secret>' -replace '\s+', ' ').Trim()   # 버그 제보로 공유돼도 메일 주소·윈도우 사용자 이름은 안 남게
+        Add-Content $logFile "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $($msg.Substring(0, [math]::Min(400, $msg.Length)))" -Encoding UTF8
+    } catch {}
+}
+
+# 한 번만 실행
+$created = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Local\AIUsageTray', [ref]$created)
+if (-not $created) { [void][System.Windows.Forms.MessageBox]::Show((T 'already'), 'Bars Left'); exit }
+
+[System.Windows.Forms.Application]::EnableVisualStyles()
+[void][UsageTray.Native]::SetProcessDPIAware()   # 배율 125~150% 화면에서 메뉴 글자가 흐려지지 않게. 배율을 바꾸면 다시 켜야 선명해짐
+'usage-tray.ps1', 'Start-BarsLeft.cmd', 'README.md' | ForEach-Object { Unblock-File (Join-Path $PSScriptRoot $_) -ErrorAction SilentlyContinue }   # 인터넷에서 받은 파일 경고가 매번 뜨지 않게 (이 프로그램 파일만)
+Set-Content $hooksOff '{"disableAllHooks":true}' -Encoding ASCII
+Write-Log "start v$version (PS $($PSVersionTable.PSVersion), Windows $([Environment]::OSVersion.Version))"
+
+# 메뉴와 아이콘 막대의 순서, 막대 색. Alt: PATH에 없을 때 찾아볼 기본 설치 위치
+$tools = [ordered]@{
+    Codex  = @{ Cmd = 'codex'; Alt = "$env:APPDATA\npm\codex.cmd"; Get = 'Get-CodexUsage'; Color = [System.Drawing.Color]::White }
+    Claude = @{ Cmd = 'claude'; Alt = "$env:USERPROFILE\.local\bin\claude.exe"; Get = 'Get-ClaudeUsage'; Color = [System.Drawing.Color]::FromArgb(216, 90, 48) }
+    agy    = @{ Cmd = 'agy'; Alt = "$env:LOCALAPPDATA\agy\bin\agy.exe"; Get = 'Get-AgyUsage'; Color = [System.Drawing.Color]::FromArgb(55, 138, 221) }
+}
+$startPath = $env:Path   # 터미널에서 실행했을 때 그 터미널에만 있던 경로도 유지
+function Find-Tools {
+    # 트레이가 켜진 뒤 설치한 CLI도 찾도록 PATH를 레지스트리에서 다시 읽음
+    $env:Path = (($startPath, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) | ForEach-Object { [Environment]::ExpandEnvironmentVariables("$_") }) -join ';'
+    foreach ($t in $tools.Values) {
+        $c = Get-Command $t.Cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $t.Path = if ($c) { $c.Source } elseif (Test-Path $t.Alt) { $t.Alt } else { $null }
+    }
+}
+# 사용자가 정한 도구 순서. 설정에 없는 도구(새로 추가된 도구 등)는 뒤에 붙이고, 모르는 이름·중복은 버림
+function Get-Order { @(@($settings.order -split ',') + @($tools.Keys) | Where-Object { $_ -cin @($tools.Keys) } | Select-Object -Unique) }
+function Get-Shown { foreach ($name in Get-Order) { if ($tools[$name].Path -and ",$($settings.hidden)," -notlike "*,$name,*") { $name } } }
+
+$results = @{}   # 도구 -> 마지막으로 읽은 사용량 객체들
+$errors = @{}    # 도구 -> 마지막 실패 { Code; Retry }
+$okTime = @{}    # 도구 -> 마지막 성공 시각
+$alerted = @{}   # 도구 -> 20% 아래 알림을 이미 보냈는지
+$jobs = @{}      # 도구 -> 진행 중인 백그라운드 작업
+$pids = [hashtable]::Synchronized(@{})   # 도구 -> 실행 중인 CLI 프로세스 번호 (종료할 때 정리용)
+$updated = $null
+$lastRefresh = [datetime]::MinValue   # UTC로 기록: 서머타임이 바뀌어도 갱신이 멎지 않게
+$iconSize = [UsageTray.Native]::GetSystemMetrics(49)   # SM_CXSMICON: 트레이 아이콘 한 변(px), 125% 화면에서 20
+$pool = [runspacefactory]::CreateRunspacePool(1, 1); $pool.Open()   # 런스페이스 재사용. CLI는 한 번에 하나씩 (상주·순간 메모리 줄임, 시간 초과가 있어 한 도구가 멈춰도 다음 도구는 읽힘)
+$jobScript = 'param($get, $exe, $pids, $hooksOff)' + "`n" + $lib + "`n" +
+    'try { & $get $exe $pids $hooksOff } catch { [pscustomobject]@{ Error = $(if ("$_" -eq "timeout") { "timeout" } else { "fail" }); Detail = "$_" } }'
+
+function Test-LightTheme { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).SystemUsesLightTheme -eq 1 }
+$light = Test-LightTheme
+$mySession = (Get-Process -Id $PID).SessionId
+
+# 아이콘 막대에 쓸 값. 도구마다 메뉴 [아이콘에 표시할 한도]에서 고른 한도 (5h / week / min)
+function Get-IconValue([string]$name) {
+    $basis = $settings["basis$name"]
+    # "둘 중 적게 남은 쪽"이 아니면 Claude의 모델별 주간 한도(Sonnet only 등)는 뺌
+    $u = @($results[$name] | Where-Object { $_ -and -not ($basis -ne 'min' -and $name -eq 'Claude' -and $_.Name) })
+    if (-not $u.Count) { return $null }
+    if ($basis -ne 'min') { $pick = @($u | Where-Object Window -eq $basis); if ($pick.Count) { $u = $pick } }   # 그 한도가 없는 도구는 있는 것 중 가장 적은 값
+    ($u | Measure-Object Left -Minimum).Minimum
+}
+
+function Get-BarColor([string]$key) { if ($settings[$key]) { [System.Drawing.ColorTranslator]::FromHtml($settings[$key]) } }   # 사용자가 고른 막대 색 (없으면 $null)
+
+function Get-ToolColor([string]$name, [bool]$plate) {
+    $u = Get-BarColor "fill$name"; if ($u) { return $u }
+    # 검은 판이 없으면 밝은 작업 표시줄에서 흰 막대가 안 보임 -> 진한 회색
+    if ($name -eq 'Codex' -and -not $plate -and $light) { return [System.Drawing.Color]::FromArgb(60, 60, 60) }
+    $tools[$name].Color
+}
+
+function Mix-Color([System.Drawing.Color]$c, [int]$to, [double]$k) {   # $c를 회색 $to 쪽으로 $k 만큼 섞음
+    if ([double]::IsNaN($k)) { $k = 0 }
+    $k = [math]::Min(1, [math]::Max(0, $k))   # 아주 어둡거나 밝은 막대 색에서도 0~255 를 벗어나지 않게
+    [System.Drawing.Color]::FromArgb([int]($c.R + ($to - $c.R) * $k), [int]($c.G + ($to - $c.G) * $k), [int]($c.B + ($to - $c.B) * $k))
+}
+
+# 빈 칸 색. 같은 색/밝기 맞춤/회색은 작업 표시줄 테마를 따라감 (어두우면 어둡게, 밝으면 연하게)
+function Get-EmptyColor([System.Drawing.Color]$c, [string]$scheme, [string]$shape) {
+    switch ($scheme) {
+        'luma'  {   # 세 줄 빈 칸 밝기를 같게
+            $l = 0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B
+            if ($light) { Mix-Color $c 255 ((200 - $l) / [math]::Max(1, 255 - $l)) } else { Mix-Color $c 0 (1 - 52 / [math]::Max(1, $l)) }
+        }
+        'gray'  { if ($light) { [System.Drawing.Color]::FromArgb(200, 200, 200) } else { [System.Drawing.Color]::FromArgb(70, 70, 70) } }
+        'comp'  { [System.Drawing.Color]::FromArgb(20 + 0.35 * (255 - $c.R), 20 + 0.35 * (255 - $c.G), 20 + 0.35 * (255 - $c.B)) }
+        'light' { [System.Drawing.Color]::FromArgb(40 + 0.55 * $c.R, 40 + 0.55 * $c.G, 40 + 0.55 * $c.B) }
+        'alpha' { [System.Drawing.Color]::FromArgb(85, $c) }   # 작업 표시줄 색이 비쳐 보임
+        'black' { if ($shape -eq 'classic') { [System.Drawing.Color]::Transparent } else { [System.Drawing.Color]::Black } }
+        default { if ($light) { Mix-Color $c 245 0.7 } else { Mix-Color $c 0 0.7 } }
+    }
+}
+
+# 가로 막대(표시하는 도구 수만큼), 줄마다 5칸(한 칸 20%). 덜 찬 칸은 남은 비율만큼 아래에서부터 채움.
+# 트레이 실제 크기에 딱 맞춰 그림: 크게 그려 줄이면 칸 사이 틈이 번짐
+function New-IconBitmap([string]$scheme, [string]$shape) {
+    $bmp = New-Object System.Drawing.Bitmap $iconSize, $iconSize
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $plate = $shape -ne 'classic' -and $scheme -eq 'black'   # 검은 판은 "검정 (빈 칸 숨김)"일 때만. 나머지는 칸 사이로 작업 표시줄 색이 보임
+    if ($plate) { $g.Clear([System.Drawing.Color]::Black) }
+    $shown = @(Get-Shown)
+    if (-not $shown.Count) { $shown = @('', '', '') }   # 보여줄 도구가 없어도 클릭할 수 있게 회색 칸은 그림 (투명 아이콘이 되지 않게)
+    for ($row = 0; $row -lt $shown.Count; $row++) {
+        $name = $shown[$row]
+        $left = if ($name) { Get-IconValue $name }
+        $c = if ($name) { Get-ToolColor $name $plate } else { [System.Drawing.Color]::Gray }
+        $bg = New-Object System.Drawing.SolidBrush $(if ($null -eq $left) { if ($light -and -not $plate) { [System.Drawing.Color]::FromArgb(205, 205, 205) } else { [System.Drawing.Color]::FromArgb(48, 48, 48) } } elseif (Get-BarColor "empty$name") { Get-BarColor "empty$name" } else { Get-EmptyColor $c $scheme $shape })
+        $fill = New-Object System.Drawing.SolidBrush $c
+        $active = if ($null -eq $left) { 2 } else { [math]::Min(4, [math]::Max(0, [math]::Ceiling($left / 20) - 1)) }   # 54% -> 셋째 칸
+        $i = 0
+        foreach ($cell in @(Get-Cells $iconSize $shape $shown.Count $row $active)) {
+            $x, $y, $w, $h = $cell
+            $g.FillRectangle($bg, $x, $y, $w, $h)
+            if ($null -ne $left) {
+                # 54% -> 2칸 + 셋째 칸 70%. 조금이라도 남으면 최소 1px. 1.0/0.0: 정수로 쓰면 결과가 정수로 반올림됨
+                $part = [math]::Min(1.0, [math]::Max(0.0, ($left - $i * 20) / 20))
+                if ($part -gt 0) { $fh = [math]::Max(1, [math]::Round($h * $part)); $g.FillRectangle($fill, $x, $y + $h - $fh, $w, $fh) }
+            }
+            $i++
+        }
+        $bg.Dispose(); $fill.Dispose()
+    }
+    $g.Dispose()
+    $bmp
+}
+
+$iconKey = $null
+function Update-Icon {
+    # 칸 모양이 그대로면 아이콘을 다시 만들지 않음
+    $key = "$($settings.scheme)|$($settings.shape)|$($settings.lang)|$light|" + (('fill', 'empty' | ForEach-Object { $p = $_; $tools.Keys | ForEach-Object { $settings["$p$_"] } }) -join ',') + '|' + ((Get-Shown | ForEach-Object { "$_=$(Get-IconValue $_)$(if ($errors.Contains($_)) { '!' })" }) -join '|')
+    if ($key -eq $script:iconKey) { return }
+    $script:iconKey = $key
+    $bmp = New-IconBitmap $settings.scheme $settings.shape
+    $old = $tray.Icon
+    $tray.Icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    $bmp.Dispose()
+    if ($old) { [void][UsageTray.Native]::DestroyIcon($old.Handle); $old.Dispose() }
+    $parts = foreach ($name in Get-Shown) { $v = Get-IconValue $name; "$name $(if ($null -eq $v) { '?' } else { $v })%$(if ($null -ne $v -and $errors.Contains($name)) { '!' })" }
+    $tip = if ($parts) { $parts -join ' · ' } else { T 'title' }
+    if (@(Get-Shown | Where-Object { $errors.Contains($_) -and $null -ne (Get-IconValue $_) }).Count) { $tip += "`n" + (T 'tip_stale') }
+    $tray.Text = $tip.Substring(0, [math]::Min(63, $tip.Length))   # 63자 넘으면 예외
+}
+
+# ---------- 메뉴 ----------
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$menu.Font = New-Object System.Drawing.Font('Malgun Gothic', 10)
+$boldFont = New-Object System.Drawing.Font('Malgun Gothic', 10, [System.Drawing.FontStyle]::Bold)
+$dataCount = 0   # 메뉴 맨 위 사용량 줄 수 (그 아래는 설정 항목)
+
+function Remove-MenuItem($it) {   # 미리보기 그림까지 정리
+    if ($it -is [System.Windows.Forms.ToolStripMenuItem]) {
+        foreach ($s in @($it.DropDownItems)) { Remove-MenuItem $s }
+        if ($it.Image) { $it.Image.Dispose() }
+    }
+    $it.Dispose()
+}
+
+function Get-DataLines {
+    $head = if ($jobs.Count) { T 'loading' } elseif ($updated) { (T 'asof') -f $updated.ToString('HH:mm') } else { '' }
+    $want = @("$(T 'title')   $head")   # '-' 는 구분선
+    $shown = @(Get-Shown)
+    if (-not $shown.Count) { $want += '-'; $want += T $(if (@($tools.Values | Where-Object { $_.Path }).Count) { 'allhidden' } else { 'none' }) }
+    foreach ($name in $shown) {
+        $want += '-'
+        if ($results.Contains($name)) { $want += @($results[$name] | ForEach-Object { Format-Usage $name $_ }) }
+        if ($errors.Contains($name)) {
+            $want += $name.PadRight(8) + (T "err_$($errors[$name].Code)") + $(if ($okTime.Contains($name)) { '   ' + ((T 'stale') -f $okTime[$name].ToString('HH:mm')) })
+        } elseif (-not $results.Contains($name)) { $want += $name.PadRight(8) + (T 'loading') }
+    }
+    $want
+}
+
+function Show-Lines {
+    $want = @(Get-DataLines)
+    # 윗부분 사용량 줄만 바꿈 (설정 항목은 그대로 둬야 열린 하위 메뉴가 화면 왼쪽 위로 튀지 않음)
+    $have = @($menu.Items)
+    $same = $want.Count -eq $dataCount
+    for ($k = 0; $same -and $k -lt $want.Count; $k++) { $same = (($want[$k] -eq '-') -eq ($have[$k] -is [System.Windows.Forms.ToolStripSeparator])) }
+    $menu.SuspendLayout()
+    if ($same) { for ($k = 0; $k -lt $want.Count; $k++) { if ($want[$k] -ne '-') { $have[$k].Text = $want[$k] } } }
+    else {
+        for ($k = 0; $k -lt $dataCount; $k++) { $it = $menu.Items[0]; $menu.Items.RemoveAt(0); Remove-MenuItem $it }
+        for ($k = 0; $k -lt $want.Count; $k++) {
+            $it = if ($want[$k] -eq '-') { New-Object System.Windows.Forms.ToolStripSeparator } else { New-Object System.Windows.Forms.ToolStripMenuItem $want[$k] }
+            $menu.Items.Insert($k, $it)
+        }
+        $menu.Items[0].Font = $boldFont
+        $script:dataCount = $want.Count
+    }
+    $menu.ResumeLayout()
+    if ($menu.Visible) {
+        # 열린 메뉴는 내용이 바뀌어도 크기를 다시 안 잡아서 잘림 -> 오른쪽 아래 모서리 기준으로 직접 맞춤
+        $b = $menu.Bounds; $p = $menu.GetPreferredSize([System.Drawing.Size]::Empty)
+        $wa = [System.Windows.Forms.Screen]::FromRectangle($b).WorkingArea
+        $x = [math]::Max($wa.Left, [math]::Min($b.Right, $wa.Right) - $p.Width); $y = [math]::Max($wa.Top, [math]::Min($b.Bottom, $wa.Bottom) - $p.Height)
+        $menu.Bounds = New-Object System.Drawing.Rectangle $x, $y, $p.Width, $p.Height
+    }
+}
+
+function New-Item2([string]$text, $parent) {
+    $it = New-Object System.Windows.Forms.ToolStripMenuItem $text
+    if ($parent) { [void]$parent.DropDownItems.Add($it) } else { [void]$menu.Items.Add($it) }
+    $it
+}
+
+# 하나만 고르는 하위 메뉴. Tag = "설정이름=값" (반복문 변수는 클릭 때 마지막 값이 되므로 Tag에서 읽음)
+function Add-Choices($parent, [string]$key, $options) {
+    foreach ($id in $options.Keys) {
+        $it = New-Item2 $options[$id] $parent
+        $it.Tag = "$key=$id"; $it.Checked = ("$($settings[$key])" -eq "$id")
+        $it.add_Click({ param($s) Set-Choice $s })
+    }
+}
+function Set-Choice($item) {
+    $k, $v = $item.Tag -split '=', 2
+    $settings[$k] = if ($k -eq 'interval') { [int]$v } else { $v }
+    foreach ($o in $item.Owner.Items) { $o.Checked = ($o -eq $item) }
+    Save-Settings
+    if ($k -in 'lang', 'order') { Build-Menu }   # 도구별 하위 메뉴 순서도 바뀜
+    Update-Icon
+}
+$zoom = 3   # 메뉴 미리보기 배율 (아이콘이 작아 구분이 어려워서 크게)
+function Get-TaskbarColor {
+    # 지금 작업 표시줄의 실제 색: 작업 표시줄 윗줄을 찍어 가장 많이 나온 색 (아이콘·버튼 위 색은 소수라 빠짐)
+    try {
+        $r = New-Object UsageTray.Native+RECT
+        $h = [UsageTray.Native]::FindWindow('Shell_TrayWnd', $null)
+        if ($h -ne [IntPtr]::Zero -and [UsageTray.Native]::GetWindowRect($h, [ref]$r) -and ($r.Right - $r.Left) -gt 20) {
+            $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            if ($r.Top -ge $vs.Top -and $r.Bottom -le $vs.Bottom) {   # 자동 숨김으로 화면 밖에 있으면 건너뜀
+                $w = $r.Right - $r.Left
+                $strip = New-Object System.Drawing.Bitmap $w, 1
+                $g = [System.Drawing.Graphics]::FromImage($strip)
+                $g.CopyFromScreen($r.Left, $r.Top + 2, 0, 0, (New-Object System.Drawing.Size $w, 1))
+                $g.Dispose()
+                $count = @{}
+                for ($x = 0; $x -lt $w; $x += 4) { $count[$strip.GetPixel($x, 0).ToArgb()]++ }
+                $strip.Dispose()
+                $top = $count.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+                return [System.Drawing.Color]::FromArgb($top.Key)
+            }
+        }
+    } catch {}
+    if ($light) { [System.Drawing.Color]::FromArgb(243, 243, 243) } else { [System.Drawing.Color]::FromArgb(32, 32, 32) }
+}
+function New-Preview([string]$scheme, [string]$shape, [System.Drawing.Color]$bar) {
+    # 실제 아이콘을 픽셀 그대로 키우고, 뒤에 작업 표시줄 색을 깔아 실제로 보일 모습대로 그림
+    $src = New-IconBitmap $scheme $shape
+    $s = $iconSize * $zoom + 4
+    $img = New-Object System.Drawing.Bitmap $s, $s
+    $g = [System.Drawing.Graphics]::FromImage($img)
+    $g.Clear($bar)
+    $g.InterpolationMode = 'NearestNeighbor'; $g.PixelOffsetMode = 'Half'
+    $g.DrawImage($src, 2, 2, $iconSize * $zoom, $iconSize * $zoom)
+    $g.Dispose(); $src.Dispose()
+    $img
+}
+function Get-Permutations([string[]]$a) {
+    if ($a.Count -le 1) { return , $a }
+    foreach ($x in $a) { foreach ($rest in Get-Permutations @($a | Where-Object { $_ -ne $x })) { , (@($x) + $rest) } }
+}
+
+function Set-OrderChoices($parent) {
+    # 지금 보이는 도구끼리의 순서만 고름 (숨기거나 설치 안 된 도구는 맨 뒤에 그대로 둠)
+    foreach ($it in @($parent.DropDownItems)) { $parent.DropDownItems.Remove($it); Remove-MenuItem $it }
+    $shown = @(Get-Shown)
+    if ($shown.Count -lt 2) { $it = New-Item2 (T 'order_one') $parent; $it.Enabled = $false; return }
+    $rest = @(Get-Order | Where-Object { $_ -notin $shown })
+    foreach ($p in Get-Permutations @($tools.Keys | Where-Object { $_ -in $shown })) {   # 선택지 줄 순서는 늘 같게
+        $it = New-Item2 ($p -join '  ·  ') $parent
+        $it.Tag = 'order=' + ((@($p) + $rest) -join ',')
+        $it.Checked = ($p -join ',') -eq ($shown -join ',')
+        $it.add_Click({ param($s) Set-Choice $s })
+    }
+    Set-Previews $parent
+}
+
+function Set-Previews($parent) {   # 하위 메뉴를 열 때 지금 값으로 미리보기를 다시 그림
+    $bar = Get-TaskbarColor
+    foreach ($it in $parent.DropDownItems) {
+        $k, $id = $it.Tag -split '=', 2
+        $old = $it.Image
+        $it.ImageScaling = 'None'   # 메뉴가 그림을 작게 줄이지 않게
+        if ($k -eq 'order') {   # 그 순서로 바꾼 아이콘을 미리 그림
+            $keep = $settings.order; $settings.order = $id
+            $it.Image = New-Preview $settings.scheme $settings.shape $bar
+            $settings.order = $keep
+        } else {
+            $it.Image = if ($k -eq 'scheme') { New-Preview $id $settings.shape $bar } else { New-Preview $settings.scheme $id $bar }
+        }
+        if ($old) { $old.Dispose() }
+    }
+}
+
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$runCmd = "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""   # 짧게: Run 값은 260자 제한
+$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'   # 작업 관리자 [시작 앱]에서 끈 상태가 여기 남음
+function Get-Autostart { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).AIUsageTray }
+function Test-AutostartOn {
+    if (-not (Get-Autostart)) { return $false }
+    $b = (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).AIUsageTray
+    -not ($b -and $b[0] % 2)   # 첫 바이트가 홀수면 작업 관리자에서 꺼 둔 것
+}
+
+function Build-Menu {
+    $menu.SuspendLayout()
+    $items = @($menu.Items); $menu.Items.Clear(); foreach ($it in $items) { Remove-MenuItem $it }
+    $script:dataCount = 0
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $it = New-Item2 (T 'm_refresh')
+    $it.add_Click({ Start-Refresh })   # 30분 대기 중인 도구도 바로 다시 읽음
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+
+    $m = New-Item2 (T 'm_tools')
+    foreach ($name in Get-Order) { $it = New-Item2 $name $m; $it.Tag = $name; $it.add_Click({ param($s) Switch-Tool $s.Tag }) }
+    $m.add_DropDownOpening({
+        param($s)
+        foreach ($it in $s.DropDownItems) {
+            $installed = [bool]$tools[$it.Tag].Path
+            $it.Enabled = $installed; $it.Text = $it.Tag + $(if (-not $installed) { T 'notinst' })
+            $it.Checked = $installed -and ",$($settings.hidden)," -notlike "*,$($it.Tag),*"
+        }
+    })
+
+    $m = New-Item2 (T 'm_color'); $m.DropDown.ImageScalingSize = New-Object System.Drawing.Size ($iconSize * $zoom + 4), ($iconSize * $zoom + 4)
+    $o = [ordered]@{}; foreach ($id in $allowed.scheme) { $o[$id] = T "scheme_$id" }
+    Add-Choices $m 'scheme' $o
+    $m.add_DropDownOpening({ param($s) Set-Previews $s })
+
+    $m = New-Item2 (T 'm_shape'); $m.DropDown.ImageScalingSize = New-Object System.Drawing.Size ($iconSize * $zoom + 4), ($iconSize * $zoom + 4)
+    Add-Choices $m 'shape' ([ordered]@{ full = T 'shape_full'; classic = T 'shape_classic' })
+    $m.add_DropDownOpening({ param($s) Set-Previews $s })
+
+    $m = New-Item2 (T 'm_order'); $m.DropDown.ImageScalingSize = New-Object System.Drawing.Size ($iconSize * $zoom + 4), ($iconSize * $zoom + 4)
+    [void]$m.DropDownItems.Add('-')   # 열 때 지금 보이는 도구로 채움 (빈 하위 메뉴는 화살표가 안 생김)
+    $m.add_DropDownOpening({ param($s) Set-OrderChoices $s })
+
+    $m = New-Item2 (T 'm_colors')
+    foreach ($name in Get-Order) {
+        $tm = New-Item2 $name $m
+        $tm.Image = New-Swatch (Get-CurrentColor "fill$name"); $tm.Tag = "fill$name"
+        foreach ($part in 'fill', 'empty') {
+            $it = New-Item2 (T "c_$part") $tm; $it.Tag = "$part$name"
+            $it.Image = New-Swatch (Get-CurrentColor "$part$name")
+            $it.add_Click({ param($s) Select-BarColor $s.Tag })
+        }
+        $it = New-Item2 (T 'c_reset') $tm; $it.Tag = $name
+        $it.add_Click({ param($s) Reset-BarColors @($s.Tag) })
+    }
+    [void]$m.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $m.add_DropDownOpening({ param($s) Update-Swatches $s })
+    $it = New-Item2 (T 'c_resetall') $m
+    $it.add_Click({ Reset-BarColors @($tools.Keys) })
+
+    $m = New-Item2 (T 'm_basis')
+    foreach ($name in Get-Order) {
+        $tm = New-Item2 $name $m
+        Add-Choices $tm "basis$name" ([ordered]@{ '5h' = T 'basis_5h'; week = T 'basis_week'; min = T 'basis_min' })
+    }
+
+    $m = New-Item2 (T 'm_interval')
+    $o = [ordered]@{}; foreach ($v in $allowed.interval) { $o["$v"] = (T 'minutes') -f $v }
+    Add-Choices $m 'interval' $o
+
+    $it = New-Item2 (T 'm_alert'); $it.Checked = [bool]$settings.alert
+    $it.add_Click({ param($s) $settings.alert = -not $settings.alert; $s.Checked = $settings.alert; Save-Settings })
+
+    $it = New-Item2 (T 'm_auto'); $it.Checked = Test-AutostartOn; $script:autoItem = $it
+    $it.add_Click({
+        param($s)
+        if (Test-AutostartOn) { Remove-ItemProperty $runKey -Name AIUsageTray -ErrorAction SilentlyContinue; Remove-ItemProperty $approvedKey -Name AIUsageTray -ErrorAction SilentlyContinue }
+        else {
+            if ($runCmd.Length -gt 259) { [void][System.Windows.Forms.MessageBox]::Show((T 'auto_long'), 'Bars Left'); return }   # Run 값은 260자 제한: 넘으면 조용히 실패하므로 알림
+            if (-not (Test-Path $runKey)) { [void](New-Item $runKey) }
+            Set-ItemProperty $runKey -Name AIUsageTray -Value $runCmd
+            Remove-ItemProperty $approvedKey -Name AIUsageTray -ErrorAction SilentlyContinue
+        }
+        $s.Checked = Test-AutostartOn
+    })
+
+    $m = New-Item2 'Language / 언어'
+    Add-Choices $m 'lang' ([ordered]@{ ko = '한국어'; en = 'English' })
+
+    $it = New-Item2 ((T 'm_folder') -f $version)
+    $it.add_Click({ Start-Process explorer.exe "`"$dir`"" })
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $it = New-Item2 (T 'quit')
+    $it.add_Click({ Stop-App })
+    $menu.ResumeLayout()
+    Show-Lines
+}
+
+function Update-Swatches($parent) {
+    foreach ($tm in @($parent.DropDownItems)) {
+        foreach ($it in @($tm) + @($tm.DropDownItems)) {
+            if ("$($it.Tag)" -match '^(fill|empty)') { $old = $it.Image; $it.Image = New-Swatch (Get-CurrentColor $it.Tag); if ($old) { $old.Dispose() } }
+        }
+    }
+}
+
+function New-Swatch([System.Drawing.Color]$c) {   # 메뉴에 붙일 색 견본
+    $b = New-Object System.Drawing.Bitmap 16, 16
+    $g = [System.Drawing.Graphics]::FromImage($b)
+    $g.Clear([System.Drawing.Color]::Gray); $br = New-Object System.Drawing.SolidBrush $c
+    $g.FillRectangle($br, 1, 1, 14, 14); $br.Dispose(); $g.Dispose()
+    $b
+}
+
+function Get-CurrentColor([string]$key) {   # 지금 아이콘에 실제로 쓰이는 색
+    $name = $key -replace '^(fill|empty)', ''
+    $c = Get-ToolColor $name ($settings.scheme -eq 'black' -and $settings.shape -ne 'classic')
+    if ($key -like 'fill*') { return $c }
+    $e = Get-BarColor $key; if ($e) { return $e }
+    $e = Get-EmptyColor $c $settings.scheme $settings.shape
+    [System.Drawing.Color]::FromArgb(255, $e)   # 반투명·투명 색도 견본은 불투명하게
+}
+
+function Select-BarColor([string]$key) {
+    $dlg = New-Object System.Windows.Forms.ColorDialog
+    $dlg.FullOpen = $true; $dlg.AnyColor = $true
+    $dlg.Color = Get-CurrentColor $key
+    if ($settings.palette) { $dlg.CustomColors = [int[]]($settings.palette -split ',') }   # 저장해 둔 '사용자 지정 색'
+    # 트레이 프로그램이 띄운 창은 다른 창 뒤에 숨기 쉬움 -> 맨 위에 고정된 보이지 않는 창을 주인으로 삼아 띄움
+    $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; FormBorderStyle = 'None'; Opacity = 0; StartPosition = 'Manual'; Size = (New-Object System.Drawing.Size 1, 1); Location = [System.Windows.Forms.Cursor]::Position }
+    $owner.Show(); $owner.Activate()
+    $ok = $dlg.ShowDialog($owner) -eq 'OK'
+    $owner.Dispose()
+    if ($ok) { $settings[$key] = '#{0:X2}{1:X2}{2:X2}' -f $dlg.Color.R, $dlg.Color.G, $dlg.Color.B }
+    $settings.palette = ($dlg.CustomColors | ForEach-Object { "$_" }) -join ','   # 취소해도 '사용자 지정 색' 칸은 저장
+    $dlg.Dispose()
+    Save-Settings; Update-Icon; Build-Menu
+}
+
+function Reset-BarColors([string[]]$names) {
+    foreach ($n in $names) { $settings["fill$n"] = ''; $settings["empty$n"] = '' }
+    Save-Settings; Update-Icon; Build-Menu
+}
+
+function Switch-Tool([string]$name) {
+    $h = @($settings.hidden -split ',' | Where-Object { $_ })
+    $settings.hidden = if ($name -in $h) { ($h | Where-Object { $_ -ne $name }) -join ',' } else { (@($h) + $name) -join ',' }
+    Save-Settings
+    Update-Icon
+    Start-Refresh @($name)
+}
+
+function Stop-App {
+    $tray.Visible = $false
+    foreach ($id in @($pids.Values)) { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $id 2>&1 | Out-Null }   # 읽는 중이던 CLI가 남지 않게
+    Write-Log 'quit'
+    $tray.Dispose()
+    [Environment]::Exit(0)
+}
+
+# ---------- 갱신 ----------
+function Test-Alert([string]$name) {
+    if ($name -notin @(Get-Shown)) { return }   # 읽는 도중에 숨긴 도구
+    $v = Get-IconValue $name
+    if ($null -eq $v -or $v -ge 20) { $alerted.Remove($name); return }
+    if ($alerted.Contains($name) -or -not $settings.alert) { return }
+    $alerted[$name] = $true
+    $tray.ShowBalloonTip(10000, ((T 'alert_title') -f $name, $v), (@($results[$name] | ForEach-Object { Format-Usage $name $_ }) -join "`n"), 'Warning')
+}
+
+function Start-Refresh([string[]]$only, [switch]$Auto) {
+    if (-not $only) { $script:lastRefresh = [datetime]::UtcNow }   # 한 도구만 다시 읽을 때는 전체 갱신 일정을 밀지 않음
+    Find-Tools
+    foreach ($name in @(Get-Shown)) {
+        if (($only -and $name -notin $only) -or $jobs.Contains($name)) { continue }
+        # 3번 연속 실패한 도구(로그인 안 됨 등)는 자동 갱신 때 30분에 한 번만 시도. 메뉴를 열면 바로 시도
+        $e = $errors[$name]
+        if ($Auto -and $e -and $e.Fails -ge 3 -and ((Get-Date) - $e.Time).TotalMinutes -lt 30) { continue }
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($jobScript).AddArgument($tools[$name].Get).AddArgument($tools[$name].Path).AddArgument($pids).AddArgument($hooksOff)
+        $jobs[$name] = @{ PS = $ps; Handle = $ps.BeginInvoke() }
+    }
+    if ($jobs.Count) { $poll.Start() }
+}
+
+# 진행 중인 작업이 있을 때만 0.3초마다 확인
+$poll = New-Object System.Windows.Forms.Timer
+$poll.Interval = 300
+$poll.add_Tick({
+    $changed = $false
+    foreach ($name in @($jobs.Keys)) {
+        $j = $jobs[$name]
+        if (-not $j.Handle.IsCompleted) { continue }
+        $changed = $true
+        try { $out = @($j.PS.EndInvoke($j.Handle)) } catch { $out = @([pscustomobject]@{ Error = 'fail'; Detail = "$($_.Exception.InnerException.Message)" }) }
+        $j.PS.Dispose(); $jobs.Remove($name)
+        $err = @($out | Where-Object { $_.Error }) | Select-Object -First 1
+        if (-not $out.Count) { $err = [pscustomobject]@{ Error = 'nodata'; Detail = '' } }
+        if ($err) {
+            # 실패해도 마지막 정상값은 그대로 둠. 일시적 실패(시간 초과 등)는 1분 뒤 한 번만 다시 시도
+            $prev = $errors[$name]
+            $errors[$name] = @{ Code = $err.Error; Retry = ($err.Error -in 'timeout', 'fail', 'net') -and -not $prev; Fails = 1 + $(if ($prev) { $prev.Fails } else { 0 }); Time = Get-Date }
+            Write-Log "$name $($err.Error): $($err.Detail)"
+        } else {
+            $results[$name] = $out; $errors.Remove($name); $okTime[$name] = Get-Date
+            Test-Alert $name
+        }
+    }
+    if (-not $jobs.Count) { $poll.Stop(); $script:updated = Get-Date }
+    if ($changed) { Update-Icon; if ($menu.Visible) { Show-Lines } }   # 닫힌 메뉴는 열 때(Opening) 새로 만듦
+})
+
+# 1분마다: 갱신할 때가 됐는지 확인 (절전에서 깨어난 뒤, 리셋 시각이 지난 뒤도 여기서 잡힘)
+$clock = New-Object System.Windows.Forms.Timer
+$clock.Interval = 60 * 1000
+$clock.add_Tick({
+    $l = Test-LightTheme
+    if ($l -ne $script:light) { $script:light = $l; Update-Icon }
+    if ($jobs.Count) { return }
+    $now = Get-Date
+    # 15분 넘게 자리를 비웠으면 최소 15분 간격으로만 읽음 (CLI 실행은 CPU·메모리를 꽤 씀)
+    $minutes = if ([UsageTray.Native]::IdleMs() -gt 15 * 60 * 1000) { [math]::Max(15, $settings.interval) } else { $settings.interval }
+    $due = $lastRefresh.AddMinutes($minutes) -le [datetime]::UtcNow
+    if (-not $due) { $due = [bool](@($results.Values | ForEach-Object { $_ }) | Where-Object { $_.Reset -is [datetime] -and $_.Reset -lt $now -and $_.Reset.ToUniversalTime() -gt $lastRefresh }) }
+    $retry = @($errors.Keys | Where-Object { $errors[$_].Retry })
+    if (-not $due -and -not $retry) { return }
+    if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object SessionId -eq $mySession) { return }   # 잠금 화면 동안은 안 읽음 (풀리면 다음 1분 안에 갱신)
+    foreach ($r in $retry) { $errors[$r].Retry = $false }
+    if ($due) { Start-Refresh -Auto } else { Start-Refresh $retry }
+})
+
+$tray = New-Object System.Windows.Forms.NotifyIcon
+$tray.ContextMenuStrip = $menu
+Find-Tools
+Build-Menu
+Update-Icon
+$tray.Visible = $true
+if ((Get-Autostart) -and (Get-Autostart) -ne $runCmd) { Set-ItemProperty $runKey -Name AIUsageTray -Value $runCmd }   # 폴더를 옮겼으면 자동 시작 경로도 고침
+if ($settings.firstRun) { $tray.ShowBalloonTip(15000, (T 'first_title'), (T 'first_text'), 'Info'); $settings.firstRun = $false; Save-Settings }
+Start-Refresh
+$clock.Start()
+$menu.add_Opening({ if (([datetime]::UtcNow - $lastRefresh).TotalSeconds -gt 60) { Start-Refresh }; $autoItem.Checked = Test-AutostartOn; Show-Lines })
+$tray.add_MouseUp({
+    param($s, $e)
+    # 왼쪽 클릭에도 오른쪽 클릭과 같은 메뉴를 띄움
+    if ($e.Button -eq 'Left') {
+        $tray.GetType().GetMethod('ShowContextMenu', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($tray, $null)
+    }
+})
+
+[System.Windows.Forms.Application]::Run()
