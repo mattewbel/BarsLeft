@@ -3,7 +3,7 @@
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.0'
+$version = '1.0.1'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -99,7 +99,7 @@ function Get-CodexUsage($exe, $pids) {
         [void]$p.StandardError.ReadToEndAsync()
         # PowerShell 5.1은 입력 맨 앞에 BOM을 써 둠 -> 빈 줄을 먼저 보내 그 줄만 버려지게 함
         $p.StandardInput.WriteLine()
-        $p.StandardInput.WriteLine('{"method":"initialize","id":0,"params":{"clientInfo":{"name":"usage_tray","title":"Bars Left","version":"1.0.0"}}}')
+        $p.StandardInput.WriteLine('{"method":"initialize","id":0,"params":{"clientInfo":{"name":"usage_tray","title":"Bars Left","version":"1.0.1"}}}')
         $p.StandardInput.WriteLine('{"method":"initialized"}')
         $p.StandardInput.WriteLine('{"method":"account/rateLimits/read","id":1}')
         $deadline = (Get-Date).AddSeconds(30)
@@ -135,6 +135,7 @@ $settings = [ordered]@{
     scheme = 'tint'; shape = 'full'; basisCodex = '5h'; basisClaude = '5h'; basisagy = '5h'; interval = 5; alert = $true; hidden = ''; order = 'Codex,Claude,agy'; firstRun = $true
     # 막대 색 (비어 있으면 기본 디자인). palette: 색 선택 창의 '사용자 지정 색' 16칸
     fillCodex = ''; fillClaude = ''; fillagy = ''; emptyCodex = ''; emptyClaude = ''; emptyagy = ''; palette = ''
+    pathCodex = ''; pathClaude = ''; pathagy = ''   # 자동으로 못 찾을 때 사용자가 직접 고른 실행 파일
 }
 
 $L = @{
@@ -142,8 +143,8 @@ $L = @{
         title = 'AI 남은 사용량'; loading = '불러오는 중…'; asof = '{0} 기준'; left = '{0}% 남음'; reset = '({0} 리셋)'; w5h = '5시간'; wweek = '주간'
         err_timeout = '응답이 없어요 (시간 초과)'; err_fail = '읽기 실패'; err_login = '로그인이 필요해요'; err_net = '인터넷 연결을 확인해 주세요'; m_refresh = '지금 새로고침'; tip_stale = '! 표시: 이번에 못 읽어서 이전 값'
         err_nodata = '사용량을 못 읽었어요 (구독 로그인 확인, 또는 업데이트 필요)'; stale = '(위 값은 {0} 기준)'
-        none = 'claude · codex · agy 중 설치된 도구가 없어요'; allhidden = '[표시할 도구]에서 도구를 골라 주세요'
-        m_tools = '표시할 도구'; notinst = ' (설치 안 됨)'; m_color = '빈 칸 색'
+        none = 'claude · codex · agy를 못 찾았어요 ([표시할 도구]에서 위치를 직접 고를 수 있어요)'; allhidden = '[표시할 도구]에서 도구를 골라 주세요'
+        m_tools = '표시할 도구'; notinst = ' (설치 안 됨)'; m_where = '실행 파일 위치 직접 지정'; where_custom = ' (직접 지정)'; where_auto = '자동으로 찾기로 되돌리기'; where_title = '{0} 실행 파일 고르기 (.exe / .cmd)'; m_color = '빈 칸 색'
         scheme_tint = '같은 색 흐리게 (기본)'; scheme_luma = '같은 색, 밝기 맞춤'; scheme_gray = '회색 통일'
         scheme_comp = '보색 (반대색)'; scheme_light = '같은 색 밝게'; scheme_black = '검정 (빈 칸 숨김)'; scheme_alpha = '같은 색 반투명 (테마에 맞춤)'
         m_shape = '아이콘 모양'; shape_full = '꽉 채움'; shape_classic = '클래식 (투명, 여백)'
@@ -160,8 +161,8 @@ $L = @{
         title = 'AI usage left'; loading = 'Loading…'; asof = 'as of {0}'; left = '{0}% left'; reset = '(resets {0})'; w5h = '5h'; wweek = 'weekly'
         err_timeout = 'No response (timed out)'; err_fail = 'Read failed'; err_login = 'Login needed'; err_net = 'Check your internet connection'; m_refresh = 'Refresh now'; tip_stale = '! = last known value'
         err_nodata = "Couldn't read usage (check subscription login, or update needed)"; stale = '(values above from {0})'
-        none = 'None of claude / codex / agy is installed'; allhidden = 'Pick tools under [Tools to show]'
-        m_tools = 'Tools to show'; notinst = ' (not installed)'; m_color = 'Empty cell color'
+        none = 'Couldn''t find claude / codex / agy (you can pick the location under [Tools to show])'; allhidden = 'Pick tools under [Tools to show]'
+        m_tools = 'Tools to show'; notinst = ' (not installed)'; m_where = 'Set executable location'; where_custom = ' (custom)'; where_auto = 'Find automatically again'; where_title = 'Choose the {0} executable (.exe / .cmd)'; m_color = 'Empty cell color'
         scheme_tint = 'Same color, faded (default)'; scheme_luma = 'Same color, matched brightness'; scheme_gray = 'Gray'
         scheme_comp = 'Complementary'; scheme_light = 'Same color, light'; scheme_black = 'Black (hide empty cells)'; scheme_alpha = 'Same color, translucent (follows theme)'
         m_shape = 'Icon style'; shape_full = 'Filled'; shape_classic = 'Classic (transparent, margins)'
@@ -269,6 +270,7 @@ try {
         if ($p.Name -match '^(fill|empty)' -and "$($p.Value)" -notmatch '^(#[0-9A-Fa-f]{6})?$') { continue }
         if ($p.Name -eq 'order' -and "$($p.Value)" -notmatch '^[A-Za-z,]*$') { continue }
         if ($p.Name -eq 'palette' -and "$($p.Value)" -notmatch '^[0-9,]*$') { continue }
+        if ($p.Name -match '^path' -and "$($p.Value)" -notmatch '^([^"]+\.(exe|cmd|bat))?$') { continue }
         $settings[$p.Name] = $p.Value
     }
     if ($saved.basis -eq 'min') { foreach ($n in 'Codex', 'Claude', 'agy') { $settings["basis$n"] = 'min' } }   # 예전 전체 기준 설정 옮김
@@ -298,19 +300,33 @@ if (-not $created) { [void][System.Windows.Forms.MessageBox]::Show((T 'already')
 Set-Content $hooksOff '{"disableAllHooks":true}' -Encoding ASCII
 Write-Log "start v$version (PS $($PSVersionTable.PSVersion), Windows $([Environment]::OSVersion.Version))"
 
-# 메뉴와 아이콘 막대의 순서, 막대 색. Alt: PATH에 없을 때 찾아볼 기본 설치 위치
+# PATH에 없을 때 찾아볼 위치 (앞쪽 우선). 셸 설정에서만 PATH에 넣는 설치 방식(fnm 등)이나 PATH를 안 고친 설치도 찾게
+# {0} = 명령 이름. npm 전역 / WinGet / Scoop / Chocolatey / Volta / pnpm / Bun / fnm / nvm-windows
+$managers = '%APPDATA%\npm\{0}.cmd', '%LOCALAPPDATA%\Microsoft\WinGet\Links\{0}.exe', '%USERPROFILE%\scoop\shims\{0}.exe', '%ProgramData%\chocolatey\bin\{0}.exe',
+    '%LOCALAPPDATA%\Volta\bin\{0}.exe', '%LOCALAPPDATA%\pnpm\{0}.cmd', '%USERPROFILE%\.bun\bin\{0}.exe', '%APPDATA%\fnm\node-versions\*\installation\{0}.cmd', '%APPDATA%\nvm\v*\{0}.cmd'
+$editors = '.vscode', '.vscode-insiders', '.cursor', '.windsurf'   # 확장이 CLI를 통째로 넣어 두는 편집기들
+function Get-AltPaths([string]$cmd, [string[]]$first, [string[]]$ext, [string[]]$last) {
+    @($first) + @($managers | ForEach-Object { $_ -f $cmd }) + @(foreach ($e in $editors) { foreach ($x in $ext) { "%USERPROFILE%\$e\extensions\$x" } }) + @($last) |
+        Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }
+}
+# 메뉴와 아이콘 막대의 순서, 막대 색. Alt: 마지막은 데스크톱 앱 안에 든 CLI (데스크톱 앱만 쓰는 사람)
 $tools = [ordered]@{
-    Codex  = @{ Cmd = 'codex'; Alt = "$env:APPDATA\npm\codex.cmd"; Get = 'Get-CodexUsage'; Color = [System.Drawing.Color]::White }
-    Claude = @{ Cmd = 'claude'; Alt = "$env:USERPROFILE\.local\bin\claude.exe"; Get = 'Get-ClaudeUsage'; Color = [System.Drawing.Color]::FromArgb(216, 90, 48) }
-    agy    = @{ Cmd = 'agy'; Alt = "$env:LOCALAPPDATA\agy\bin\agy.exe"; Get = 'Get-AgyUsage'; Color = [System.Drawing.Color]::FromArgb(55, 138, 221) }
+    Codex  = @{ Cmd = 'codex'; Get = 'Get-CodexUsage'; Color = [System.Drawing.Color]::White
+        Alt = Get-AltPaths 'codex' @('%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe', '%USERPROFILE%\.codex\packages\standalone\current\bin\codex.exe') @('openai.chatgpt-*\bin\windows-*\codex.exe') @('%USERPROFILE%\.codex\packages\app-server-daemon\current\bin\codex.exe', '%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe') }
+    Claude = @{ Cmd = 'claude'; Get = 'Get-ClaudeUsage'; Color = [System.Drawing.Color]::FromArgb(216, 90, 48)
+        Alt = Get-AltPaths 'claude' @('%USERPROFILE%\.local\bin\claude.exe') @('anthropic.claude-code-*\resources\native-binary\claude.exe') @('%APPDATA%\Claude\claude-code\*\*\claude.exe', '%APPDATA%\Claude\claude-code\*\claude.exe', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\*\claude.exe', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\claude.exe') }
+    agy    = @{ Cmd = 'agy'; Get = 'Get-AgyUsage'; Color = [System.Drawing.Color]::FromArgb(55, 138, 221)
+        Alt = Get-AltPaths 'agy' @('%LOCALAPPDATA%\agy\bin\agy.exe', '%USERPROFILE%\.gemini\bin\agy.exe') @() @() }
 }
 $startPath = $env:Path   # 터미널에서 실행했을 때 그 터미널에만 있던 경로도 유지
 function Find-Tools {
     # 트레이가 켜진 뒤 설치한 CLI도 찾도록 PATH를 레지스트리에서 다시 읽음
     $env:Path = (($startPath, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) | ForEach-Object { [Environment]::ExpandEnvironmentVariables("$_") }) -join ';'
-    foreach ($t in $tools.Values) {
+    foreach ($name in $tools.Keys) {
+        $t = $tools[$name]; $own = $settings["path$name"]
         $c = Get-Command $t.Cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        $t.Path = if ($c) { $c.Source } elseif (Test-Path $t.Alt) { $t.Alt } else { $null }
+        # 직접 고른 파일이 먼저. 앱이 업데이트되면 버전 폴더가 여러 개 남음 -> 가장 최근 것
+        $t.Path = if ($own -and (Test-Path -LiteralPath $own -PathType Leaf)) { $own } elseif ($c) { $c.Source } else { @(foreach ($a in $t.Alt) { Get-Item $a -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }) | Select-Object -First 1 -ExpandProperty FullName }
     }
 }
 # 사용자가 정한 도구 순서. 설정에 없는 도구(새로 추가된 도구 등)는 뒤에 붙이고, 모르는 이름·중복은 버림
@@ -599,10 +615,26 @@ function Build-Menu {
     foreach ($name in Get-Order) { $it = New-Item2 $name $m; $it.Tag = $name; $it.add_Click({ param($s) Switch-Tool $s.Tag }) }
     $m.add_DropDownOpening({
         param($s)
-        foreach ($it in $s.DropDownItems) {
+        foreach ($it in @($s.DropDownItems | Where-Object { $tools.Contains("$($_.Tag)") })) {
             $installed = [bool]$tools[$it.Tag].Path
             $it.Enabled = $installed; $it.Text = $it.Tag + $(if (-not $installed) { T 'notinst' })
             $it.Checked = $installed -and ",$($settings.hidden)," -notlike "*,$($it.Tag),*"
+        }
+    })
+    [void]$m.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $w = New-Item2 (T 'm_where') $m
+    foreach ($name in Get-Order) { $it = New-Item2 "$name…" $w; $it.Tag = $name; $it.add_Click({ param($s) Select-ToolPath $s.Tag }) }
+    [void]$w.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $it = New-Item2 (T 'where_auto') $w; $it.add_Click({ Reset-ToolPaths })
+    $w.add_DropDownOpening({
+        param($s)
+        Find-Tools
+        foreach ($it in $s.DropDownItems) {
+            if ($tools.Contains("$($it.Tag)")) {
+                $p = $tools[$it.Tag].Path
+                $it.Text = "$($it.Tag)…" + $(if ($settings["path$($it.Tag)"] -and $p -eq $settings["path$($it.Tag)"]) { T 'where_custom' } elseif (-not $p) { T 'notinst' })
+                $it.ToolTipText = $p
+            } elseif ($it -is [System.Windows.Forms.ToolStripMenuItem]) { $it.Enabled = [bool]($settings.pathCodex + $settings.pathClaude + $settings.pathagy) }
         }
     })
 
@@ -718,6 +750,26 @@ function Select-BarColor([string]$key) {
 function Reset-BarColors([string[]]$names) {
     foreach ($n in $names) { $settings["fill$n"] = ''; $settings["empty$n"] = '' }
     Save-Settings; Update-Icon; Build-Menu
+}
+
+function Select-ToolPath([string]$name) {   # 자동으로 못 찾을 때(특이한 곳에 설치한 경우 등) 실행 파일을 직접 고름
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = (T 'where_title') -f $name; $dlg.Filter = 'exe / cmd / bat|*.exe;*.cmd;*.bat'
+    if ($tools[$name].Path) { $dlg.InitialDirectory = Split-Path $tools[$name].Path }
+    $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; FormBorderStyle = 'None'; Opacity = 0; StartPosition = 'Manual'; Size = (New-Object System.Drawing.Size 1, 1); Location = [System.Windows.Forms.Cursor]::Position }
+    $owner.Show(); $owner.Activate()
+    $ok = $dlg.ShowDialog($owner) -eq 'OK'
+    $owner.Dispose(); $file = $dlg.FileName; $dlg.Dispose()
+    if (-not $ok -or $file -notmatch '^[^"]+\.(exe|cmd|bat)$') { return }
+    $settings["path$name"] = $file
+    $settings.hidden = (@($settings.hidden -split ',' | Where-Object { $_ -and $_ -ne $name })) -join ','   # 고른 도구는 보이게
+    $errors.Remove($name); Save-Settings; Write-Log "$name 위치 직접 지정: $file"
+    Start-Refresh @($name); Update-Icon; Show-Lines
+}
+
+function Reset-ToolPaths {
+    foreach ($n in $tools.Keys) { $settings["path$n"] = '' }
+    Save-Settings; Start-Refresh; Update-Icon; Show-Lines
 }
 
 function Switch-Tool([string]$name) {
