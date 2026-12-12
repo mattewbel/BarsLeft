@@ -5,7 +5,7 @@ The user of this folder may ask you to customize Bars Left (an AI usage tray ico
 ## Files
 - `usage-tray.ps1`: the whole app (Windows PowerShell 5.1 + WinForms). Comments are in Korean.
 - `Start-BarsLeft.cmd`: launcher (starts the script with no console window). Keep it ASCII.
-- `README.md`: user guide (Korean, then English).
+- `README.md` (Korean) and `README.en.md` (English): user guide. Keep both short and in step.
 - `AGENTS.md` (this file); `CLAUDE.md` and `GEMINI.md` just import it for Claude Code / Gemini CLI.
 
 ## Rules that break the app if ignored
