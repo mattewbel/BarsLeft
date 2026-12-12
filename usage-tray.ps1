@@ -3,7 +3,7 @@
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.3'
+$version = '1.0.4'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -554,13 +554,22 @@ function Show-Lines {
         $script:dataCount = $want.Count
     }
     $menu.ResumeLayout()
-    if ($menu.Visible) {
-        # 열린 메뉴는 내용이 바뀌어도 크기를 다시 안 잡아서 잘림 -> 오른쪽 아래 모서리 기준으로 직접 맞춤
-        $b = $menu.Bounds; $p = $menu.GetPreferredSize([System.Drawing.Size]::Empty)
-        $wa = [System.Windows.Forms.Screen]::FromRectangle($b).WorkingArea
-        $x = [math]::Max($wa.Left, [math]::Min($b.Right, $wa.Right) - $p.Width); $y = [math]::Max($wa.Top, [math]::Min($b.Bottom, $wa.Bottom) - $p.Height)
-        $menu.Bounds = New-Object System.Drawing.Rectangle $x, $y, $p.Width, $p.Height
-    }
+    if ($menu.Visible) { Set-MenuPlace }   # 열린 메뉴는 내용이 바뀌어도 크기를 다시 안 잡아서 잘림
+}
+
+# 메뉴를 항상 같은 자리(누른 곳에서 가장 가까운 화면 구석)에 붙이고, 하위 메뉴는 모두 화면 안쪽으로 열리게 함
+function Set-MenuPlace {
+    $wa = [System.Windows.Forms.Screen]::FromPoint($menuAt).WorkingArea
+    $p = $menu.GetPreferredSize([System.Drawing.Size]::Empty)
+    $atLeft = $menuAt.X -lt $wa.Left + $wa.Width / 2; $atTop = $menuAt.Y -lt $wa.Top + $wa.Height / 2
+    $x = if ($atLeft) { $wa.Left } else { [math]::Max($wa.Left, $wa.Right - $p.Width) }
+    $y = if ($atTop) { $wa.Top } else { [math]::Max($wa.Top, $wa.Bottom - $p.Height) }
+    $menu.DefaultDropDownDirection = if ($atLeft) { 'Right' } else { 'Left' }
+    foreach ($it in $menu.Items) { if ($it -is [System.Windows.Forms.ToolStripMenuItem] -and $it.HasDropDownItems) { $it.DropDown.DefaultDropDownDirection = $menu.DefaultDropDownDirection } }   # 3단계 메뉴는 방향을 물려받지 않음
+    $menu.Bounds = New-Object System.Drawing.Rectangle $x, $y, $p.Width, $p.Height
+    # 이미 열려 있는 하위 메뉴도 다시 붙임. 위치를 아무 값으로나 바꾸면 WinForms가 부모 항목 옆의 제자리를 다시 계산함
+    $m = $menu
+    while ($it = $m.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems -and $_.DropDown.Visible } | Select-Object -First 1) { $m = $it.DropDown; $m.Left += 1 }
 }
 
 function New-Item2([string]$text, $parent) {
@@ -1066,7 +1075,8 @@ $menu.add_ItemClicked({
         elseif ($tools.Contains($n) -and $errors.Contains($n) -and (Get-ErrorCode $n) -in 'login', 'nosub', 'custom' -and $e.ClickedItem.Text -like "*$(T "err_$(Get-ErrorCode $n)")*") { $menu.Close(); Show-Connect $n }
     }
 })
-$menu.add_Opening({ if (([datetime]::UtcNow - $lastRefresh).TotalSeconds -gt 60) { Start-Refresh }; $autoItem.Checked = Test-AutostartOn; Show-Lines })
+$menu.add_Opening({ $script:menuAt = [System.Windows.Forms.Cursor]::Position; if (([datetime]::UtcNow - $lastRefresh).TotalSeconds -gt 60) { Start-Refresh }; $autoItem.Checked = Test-AutostartOn; Show-Lines })
+$menu.add_Opened({ Set-MenuPlace })
 $tray.add_MouseUp({
     param($s, $e)
     # 왼쪽 클릭에도 오른쪽 클릭과 같은 메뉴를 띄움
