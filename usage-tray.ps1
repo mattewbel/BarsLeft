@@ -1,9 +1,9 @@
 ﻿# Bars Left (AI 사용량 트레이 / AI usage tray)
-# Copyright (c) 2026 mattewbel. MIT License (LICENSE 파일 참고)
+# Copyright (c) 2026 mattewbel. PolyForm Noncommercial 1.0.0: 비상업적 용도로만 (LICENSE 파일 참고)
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.2'
+$version = '1.0.3'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -55,7 +55,7 @@ function Convert-AgyUsage([string]$text) {
 # 못 읽었을 때 이유를 담은 객체
 function Test-Usage($u, [string]$raw) {
     if ($u.Count) { return $u }
-    $code = if ($raw -match '(?i)too many requests|rate_limit_error|rate[ _-]limit(ed| exceeded| reached)|\b429\b[^\\/]{0,40}(too many|rate)|(status|code|HTTP)\W{0,3}429\b') { 'busy' } elseif ($raw -match 'log ?in|logged|sign ?in|authenticat') { 'login' } elseif ($raw -match '(?i)network|internet|offline|ENOTFOUND|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|socket|getaddrinfo|unreachable|deadline exceeded|connection') { 'net' } elseif ($raw -match 'Total cost:|API key') { 'nosub' } else { 'nodata' }   # 로그인 안 됐거나 API 키면 claude -p /usage 가 비용 요약만 출력
+    $code = if ($raw -match '(?i)too many requests|rate_limit_(error|exceeded)|rate[ -]limit(ed| exceeded| reached)|(status|code|error|HTTP(/[\d.]+)?)\W{0,3}429\b') { 'busy' } elseif ($raw -match 'log ?in|logged|sign(ed)? ?in|authenticat|unauthori[sz]ed|(?<![\\/\w.])401(?![\\/\w])') { 'login' } elseif ($raw -match '(?i)network|internet|offline|ENOTFOUND|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|socket|getaddrinfo|unreachable|deadline exceeded|connection') { 'net' } elseif ($raw -match 'Total cost:|API key') { 'nosub' } else { 'nodata' }   # 로그인 안 됐거나 API 키면 claude -p /usage 가 비용 요약만 출력
     [pscustomobject]@{ Error = $code; Detail = $raw }
 }
 
@@ -93,7 +93,8 @@ function Get-ClaudeUsage($exe, $pids, $hooksOff) {
     $r = Test-Usage @(Convert-ClaudeUsage $raw) $raw
     if ($r.Error -in 'nosub', 'nodata') {
         $a = try { Read-Cli $exe 'auth status' 20 $pids 'Claude' } catch { '' }
-        if ($a -match '"loggedIn"\s*:\s*false') { $r.Error = 'login' } elseif ($a -match '"authMethod"\s*:\s*"[^"]*api') { $r.Error = 'nosub' }
+        # API 키 환경 변수가 있으면 로그인돼 있어도 -p 는 그 키를 씀 (apiKeySource). 둘 다 아니면 이유를 모르는 것
+        $r.Error = if ($a -match '"loggedIn"\s*:\s*false') { 'login' } elseif ($a -match '"apiKeySource"\s*:\s*"[^"]|"authMethod"\s*:\s*"[^"]*api') { 'nosub' } else { 'nodata' }
     }
     $r
 }
@@ -115,7 +116,7 @@ function Get-CodexUsage($exe, $pids) {
             if ($null -eq $read.Result) { return Test-Usage @() 'codex app-server exited' }
             try { $msg = $read.Result | ConvertFrom-Json } catch { continue }
             if ($msg.id -eq 1) {
-                if ($msg.error) { $c = (Test-Usage @() $read.Result).Error; return [pscustomobject]@{ Error = $(if ($c -eq 'busy') { 'busy' } elseif ($read.Result -match 'auth|login|logged|unauthori|401' -or $c -eq 'login') { 'login' } elseif ($c -eq 'net') { 'net' } else { 'fail' }); Detail = $read.Result } }
+                if ($msg.error) { $c = (Test-Usage @() $read.Result).Error; return [pscustomobject]@{ Error = $(if ($c -eq 'busy') { 'busy' } elseif ($read.Result -match 'auth|login|logged|unauthori|\b401\b' -or $c -eq 'login') { 'login' } elseif ($c -eq 'net') { 'net' } else { 'fail' }); Detail = $read.Result } }
                 return Test-Usage @(Convert-CodexUsage $msg) $read.Result
             }
         }
@@ -146,7 +147,7 @@ $settings = [ordered]@{
 $L = @{
     ko = @{
         title = 'AI 남은 사용량'; loading = '불러오는 중…'; asof = '{0} 기준'; left = '{0}% 남음'; reset = '({0} 리셋)'; w5h = '5시간'; wweek = '주간'
-        err_timeout = '응답이 없어요 (시간 초과)'; err_fail = '읽기 실패'; err_login = '로그인이 풀렸어요, 눌러서 다시 로그인'; err_busy = '요청이 잦다고 잠시 막혔어요 ({0}에 다시 읽어요)'; err_nosub = '구독 계정 로그인이 필요해요 (API 키로는 안 보여요), 눌러서 로그인'; err_net = '인터넷 연결을 확인해 주세요'; m_refresh = '지금 새로고침'; tip_stale = '! 표시: 이번에 못 읽어서 이전 값'
+        err_timeout = '응답이 없어요 (시간 초과)'; err_fail = '읽기 실패'; err_login = '로그인이 풀렸어요, 눌러서 다시 로그인'; err_busy = '요청이 잦다고 잠시 막혔어요 ({0}에 다시 읽어요)'; err_nosub = 'API 키로 쓰는 중이라 사용량이 안 보여요, 눌러서 방법 보기'; err_net = '인터넷 연결을 확인해 주세요'; m_refresh = '지금 새로고침'; tip_stale = '! 표시: 이번에 못 읽어서 이전 값'
         err_nodata = '사용량을 못 읽었어요 (구독 로그인 확인, 또는 업데이트 필요)'; err_custom = '직접 고른 파일로 사용량을 못 읽었어요, 눌러서 확인'; stale = '(위 값은 {0} 기준)'
         allhidden = '[표시할 도구]에서 도구를 골라 주세요'
         m_tools = '표시할 도구'; notinst = ' (못 찾음, 눌러서 연결)'; notinst_app = ' (앱만 있고 CLI가 없음, 눌러서 연결)'; notfound = ' (못 찾음)'; m_where = '실행 파일 위치 직접 지정'; where_custom = ' (직접 지정)'; where_auto = '자동으로 찾기로 되돌리기'; where_title = '{0} 실행 파일 고르기 (.exe / .cmd)'; where_app = '고른 파일은 데스크톱 앱(또는 에디터) 자체라서 사용량을 못 읽어요. 사용량은 CLI(claude.exe, codex.exe, agy.exe)로 읽어요.'; m_color = '빈 칸 색'
@@ -156,7 +157,8 @@ $L = @{
         b_install = '설치하고 로그인하기'; b_copy = '명령 복사'; b_find = '다시 찾기'; b_pick = '파일 직접 고르기'; b_close = '닫기'
         conn_started = 'PowerShell 창에서 설치와 로그인을 마친 뒤 [다시 찾기]를 눌러 주세요.'; conn_copied = '복사했어요. PowerShell에 붙여 넣어 실행해 주세요.'; conn_found = '찾았어요! 사용량을 읽는 중이에요. 이 창은 닫아도 돼요.'; conn_notyet = '아직 못 찾았어요. 설치와 로그인이 끝났는지 확인해 주세요.'
         conn_failed = '설치가 끝나지 않았어요. 위 오류를 확인한 뒤 다시 시도해 주세요.'; conn_launchfail = 'PowerShell 창을 못 열었어요. [명령 복사]로 직접 실행해 주세요.';
-        conn_login = '{0}의 사용량을 못 읽었어요. 로그인이 풀렸거나 API 키로 쓰는 중이면, 구독 계정으로 다시 로그인해야 사용량이 보여요.'
+        conn_login = '{0}의 사용량을 못 읽었어요. 로그인이 풀렸으면 구독 계정으로 다시 로그인해야 사용량이 보여요.'
+        conn_apikey = '지금 구독 계정이 아니라 API 키로 {0}를 쓰고 있어요. 이러면 로그인해도 사용량이 안 나와요. 구독 사용량을 보려면 API 키 설정을 먼저 빼 주세요. (Claude는 윈도우 환경 변수 ANTHROPIC_API_KEY, agy는 Gemini API 키 설정) 다른 프로그램이 그 키를 쓸 수도 있어서 이 앱이 대신 지우지는 않아요. 뺀 다음엔 Bars Left를 껐다 켜 주세요.'
         conn_login_steps = '"로그인하기"를 누르면 PowerShell 창이 열리고 브라우저에서 로그인하게 돼요. 다 되면 "다시 읽기"를 눌러 주세요. 파일을 잘못 고른 거라면 "파일 직접 고르기"로 바꿀 수 있어요.'
         b_login = '로그인하기'; b_retry = '다시 읽기'
         conn_login_started = 'PowerShell 창에서 로그인을 마친 뒤 "다시 읽기"를 눌러 주세요.'; conn_retry = '다시 읽는 중이에요. 잠시 뒤 메뉴에서 확인해 주세요. 이 창은 닫아도 돼요.'
@@ -175,7 +177,7 @@ $L = @{
     }
     en = @{
         title = 'AI usage left'; loading = 'Loading…'; asof = 'as of {0}'; left = '{0}% left'; reset = '(resets {0})'; w5h = '5h'; wweek = 'weekly'
-        err_timeout = 'No response (timed out)'; err_fail = 'Read failed'; err_login = 'Logged out, click to log in again'; err_busy = 'Too many requests for now (trying again at {0})'; err_nosub = "Needs a subscription login (an API key can't show usage), click to log in"; err_net = 'Check your internet connection'; m_refresh = 'Refresh now'; tip_stale = '! = last known value'
+        err_timeout = 'No response (timed out)'; err_fail = 'Read failed'; err_login = 'Logged out, click to log in again'; err_busy = 'Too many requests for now (trying again at {0})'; err_nosub = "Using an API key, so there's no usage to show. Click for help"; err_net = 'Check your internet connection'; m_refresh = 'Refresh now'; tip_stale = '! = last known value'
         err_nodata = "Couldn't read usage (check subscription login, or update needed)"; err_custom = "Couldn't read usage with the file you picked, click to check"; stale = '(values above from {0})'
         allhidden = 'Pick tools under [Tools to show]'
         m_tools = 'Tools to show'; notinst = ' (not found, click to connect)'; notinst_app = ' (app only, no CLI; click to connect)'; notfound = ' (not found)'; m_where = 'Set executable location'; where_custom = ' (custom)'; where_auto = 'Find automatically again'; where_title = 'Choose the {0} executable (.exe / .cmd)'; where_app = 'That file is the desktop app (or editor) itself, so it can''t read usage. Usage is read through the CLI (claude.exe, codex.exe, agy.exe).'; m_color = 'Empty cell color'
@@ -185,7 +187,8 @@ $L = @{
         b_install = 'Install and log in'; b_copy = 'Copy command'; b_find = 'Find again'; b_pick = 'Choose file'; b_close = 'Close'
         conn_started = 'Finish installing and logging in in the PowerShell window, then click [Find again].'; conn_copied = 'Copied. Paste it into PowerShell and run it.'; conn_found = 'Found it! Reading usage now. You can close this window.'; conn_notyet = 'Still not found. Check that installing and logging in finished.'
         conn_failed = 'The install didn''t finish. Check the error above and try again.'; conn_launchfail = 'Couldn''t open PowerShell. Use [Copy command] and run it yourself.';
-        conn_login = "Couldn't read {0} usage. If it's logged out or using an API key, log in again with your subscription account."
+        conn_login = "Couldn't read {0} usage. If it's logged out, log in again with your subscription account."
+        conn_apikey = "{0} is running with an API key instead of your subscription, so logging in alone won't show usage. Remove the API key setting first (Claude: the ANTHROPIC_API_KEY environment variable, agy: its Gemini API key setting). Other programs may use that key, so this app won't remove it for you. Then quit and restart Bars Left."
         conn_login_steps = '"Log in" opens a PowerShell window and a browser sign-in. When it''s done, click "Read again". If you picked the wrong file, use "Choose file".'
         b_login = 'Log in'; b_retry = 'Read again'
         conn_login_started = 'Finish logging in in the PowerShell window, then click "Read again".'; conn_retry = 'Reading again. Check the menu in a moment. You can close this window.'
@@ -252,7 +255,7 @@ if ($SelfTest) {
     $a = @(Convert-AgyUsage "Gemini Models`tWeekly Limit Remaining`t93%`t2026-12-17T01:08:45Z`nClaude and GPT models`tFive Hour Limit Remaining`t100%`t")
     $f = @($a | ForEach-Object { Format-Usage 'agy' $_ })
     if ($a.Count -ne 2 -or $f[0] -notmatch ('Gemini 주간  93% 남음   \(' + ([datetime]'2026-12-17T01:08:45Z').ToString('MM/dd', [cultureinfo]::InvariantCulture)) -or $f[1] -notmatch 'Claude/GPT 5시간  100% 남음$') { throw "agy 해석 오류: $($f -join ' | ')" }
-    if ((Test-Usage @() 'Please run /login').Error -ne 'login' -or (Test-Usage @() 'Sign in to use Claude Code').Error -ne 'login' -or (Test-Usage @() 'Total cost: $0.0000 Usage: 0 input').Error -ne 'nosub' -or (Test-Usage @() 'API Error: 429 rate_limit_error').Error -ne 'busy' -or (Test-Usage @() '{"rateLimits":{"primary":null}}').Error -eq 'busy' -or (Test-Usage @() 'C:\tools\429\x.cmd: connection refused').Error -ne 'net' -or (Test-Usage @() 'HTTP 429 Too Many Requests. Total cost: $0').Error -ne 'busy' -or (Test-Usage @() 'something else').Error -ne 'nodata') { throw '오류 분류 오류' }
+    if ((Test-Usage @() 'Please run /login').Error -ne 'login' -or (Test-Usage @() 'Sign in to use Claude Code').Error -ne 'login' -or (Test-Usage @() 'Total cost: $0.0000 Usage: 0 input').Error -ne 'nosub' -or (Test-Usage @() 'API Error: 429 rate_limit_error').Error -ne 'busy' -or (Test-Usage @() '{"code":"rate_limit_exceeded"}').Error -ne 'busy' -or (Test-Usage @() 'HTTP/2 429').Error -ne 'busy' -or (Test-Usage @() '{"rateLimitReachedType":null,"ms":4012}').Error -ne 'nodata' -or (Test-Usage @() '401 Unauthorized').Error -ne 'login' -or (Test-Usage @() 'Not signed in').Error -ne 'login' -or (Test-Usage @() '{"rateLimits":{"primary":null}}').Error -eq 'busy' -or (Test-Usage @() 'C:\tools\429\x.cmd: connection refused').Error -ne 'net' -or (Test-Usage @() 'HTTP 429 Too Many Requests. Total cost: $0').Error -ne 'busy' -or (Test-Usage @() 'something else').Error -ne 'nodata') { throw '오류 분류 오류' }
     if ((Test-Usage @() 'Error: getaddrinfo ENOTFOUND api.example.com').Error -ne 'net' -or (Test-Usage @() 'fetch failed').Error -ne 'net') { throw '인터넷 오류 분류 오류' }
     if ((New-Usage '5h' '' 150 $null).Left -ne 100 -or (New-Usage '5h' '' -20 $null).Left -ne 0) { throw '남은 양 범위 오류' }
     $past = (Get-Date).AddHours(-2); $s = $past.ToString('MMM d, h:mmtt', [cultureinfo]'en-US').ToLower()
@@ -313,7 +316,7 @@ function Save-Settings {   # 쓰다 꺼져도 설정 파일이 깨지지 않게:
 function Write-Log([string]$msg) {
     try {
         if ((Test-Path $logFile) -and (Get-Item $logFile).Length -gt 200KB) { Move-Item $logFile "$logFile.old" -Force }
-        $msg = ($msg -replace ('(?i)' + ([regex]::Escape($env:USERPROFILE) -replace '\\\\', '[\\/]+')), '%USERPROFILE%' -replace '\S+@\S+\.\S+', '<email>' -replace '(?i)\b(sk|pk|rk|ghp|gho|ghu|github_pat|xox[abpr])[-_][A-Za-z0-9_\-]{12,}', '<secret>' -replace '(?i)(bearer\s+|(token|api[_-]?key)["\s]*[:=]\s*"?)[^\s",]+', '$1<secret>' -replace '\s+', ' ').Trim()   # 버그 제보로 공유돼도 메일 주소·윈도우 사용자 이름은 안 남게
+        $msg = ($msg -replace ('(?i)' + ([regex]::Escape($env:USERPROFILE) -replace '\\\\', '[\\/]+')), '%USERPROFILE%' -replace '\S+@\S+\.\S+', '<email>' -replace '(?i)\b(sk|pk|rk|ghp|gho|ghu|github_pat|xox[abpr])[-_][A-Za-z0-9_\-]{12,}|\bAIza[A-Za-z0-9_\-]{20,}', '<secret>' -replace '(?i)(bearer\s+|(token|api[ _-]?key)["\s]*[:=]\s*"?|[?&]key=)[^\s",&]+', '$1<secret>' -replace '\s+', ' ').Trim()   # 버그 제보로 공유돼도 메일 주소·윈도우 사용자 이름은 안 남게
         Add-Content $logFile "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $($msg.Substring(0, [math]::Min(400, $msg.Length)))" -Encoding UTF8
     } catch {}
 }
@@ -367,7 +370,7 @@ function Find-Tools {
             # 앞쪽 위치부터 보고 처음 찾은 곳에서 멈춤. '|'로 묶인 위치들은 그중 가장 최근 것 (앱이 업데이트되면 버전 폴더가 여러 개 남음)
             foreach ($a in $t.Alt) { $hit = Get-Item ($a -split '\|') -ErrorAction SilentlyContinue | Where-Object { -not (Test-AppExe $_.FullName) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1; if ($hit) { $hit.FullName; break } }
         }
-        if ($was -and $t.Path -ne $was) { $results.Remove($name); $errors.Remove($name); $okTime.Remove($name); $alerted.Remove($name) }
+        if ($was -and $t.Path -ne $was) { $results.Remove($name); $errors.Remove($name); $okTime.Remove($name); $alerted.Remove($name); $loginNoted.Remove($name) }
     }
     # 데스크톱 앱(에디터)만 있고 CLI가 없으면 그걸 안내. Claude 앱은 Code 탭을 안 써 봤으면 CLI가 없고, Antigravity 앱엔 agy가 안 들어 있음
     foreach ($t in $tools.Values) { $t.AppOnly = (-not $t.Path) -and [bool](@($t.App) | Where-Object { $_ } | ForEach-Object { Get-Item ([Environment]::ExpandEnvironmentVariables($_)) -ErrorAction SilentlyContinue } | Select-Object -First 1) }
@@ -386,6 +389,8 @@ function Get-Shown { foreach ($name in Get-Order) { if ($tools[$name].Path -and 
 $results = @{}   # 도구 -> 마지막으로 읽은 사용량 객체들
 $errors = @{}    # 도구 -> 마지막 실패 { Code; Retry }
 $okTime = @{}    # 도구 -> 마지막 성공 시각
+$again = @{}     # 도구 -> 지금 읽는 게 끝나면 다시 읽기
+$loginNoted = @{}   # 도구 -> 로그인 풀림 알림을 이미 보냈는지 (다시 읽힐 때까지 한 번만)
 $alerted = @{}   # 도구 -> 20% 아래 알림을 이미 보냈는지
 $jobs = @{}      # 도구 -> 진행 중인 백그라운드 작업
 $pids = [hashtable]::Synchronized(@{})   # 도구 -> 실행 중인 CLI 프로세스 번호 (종료할 때 정리용)
@@ -518,12 +523,13 @@ function Get-DataLines {
         $want += '-'
         if ($results.Contains($name)) { $want += @($results[$name] | ForEach-Object { Format-Usage $name $_ }) }
         if ($errors.Contains($name)) {
-            $want += $name.PadRight(8) + ((T "err_$(Get-ErrorCode $name)") -f $errors[$name].Time.AddMinutes(30).ToString('HH:mm')) + $(if ($okTime.Contains($name)) { '   ' + ((T 'stale') -f $okTime[$name].ToString('HH:mm')) })
+            $want += $name.PadRight(8) + (Get-ErrorText $name) + $(if ($okTime.Contains($name)) { '   ' + ((T 'stale') -f $okTime[$name].ToString('HH:mm')) })
         } elseif (-not $results.Contains($name)) { $want += $name.PadRight(8) + (T 'loading') }
     }
     $want
 }
 
+function Get-ErrorText([string]$name) { (T "err_$(Get-ErrorCode $name)") -f $errors[$name].Time.AddMinutes(30).ToLocalTime().ToString('HH:mm') }
 # 화면에 보일 오류 종류: 직접 고른 파일로 못 읽었으면 custom
 function Get-ErrorCode([string]$name) {
     $c = $errors[$name].Code
@@ -851,20 +857,20 @@ function Select-ToolPath([string]$name) {   # 자동으로 못 찾을 때(특이
     if (Test-AppExe $file) { [void][System.Windows.Forms.MessageBox]::Show((T 'where_app'), 'Bars Left'); if (-not $tools[$name].Path) { Show-Connect $name }; return }
     $settings["path$name"] = $file
     $settings.hidden = (@($settings.hidden -split ',' | Where-Object { $_ -and $_ -ne $name })) -join ','   # 고른 도구는 보이게
-    $errors.Remove($name); Save-Settings; Write-Log "$name 위치 직접 지정: $file"
+    Save-Settings; Write-Log "$name 위치 직접 지정: $file"
     Start-Refresh @($name); Update-Icon; Show-Lines
 }
 
 function Show-Connect([string]$name) {   # 못 찾은 도구: 공식 명령으로 설치·로그인하거나 파일을 직접 고르게 도와주는 창
     $t = $tools[$name]
     $fix = [bool]$t.Path   # CLI는 찾았는데 못 읽음 -> 그 파일로 로그인 (PATH의 다른 CLI가 로그인되는 일 없게 경로를 직접 씀)
-    $login = if ($fix) { "& '$($t.Path -replace "'", "''")'" + ($t.Login -replace '^\S+', '') }
+    $login = if ($fix) { "& '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($t.Path))'" + ($t.Login -replace '^\S+', '') }
     $cmd = if ($fix) { $login } else { "$($t.Install)`r`n$($t.Login)" }
     $f = New-Object System.Windows.Forms.Form -Property @{ Text = 'Bars Left - ' + ((T 'conn_title') -f $name); TopMost = $true; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
         StartPosition = 'CenterScreen'; AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; Padding = (New-Object System.Windows.Forms.Padding 10); Font = $menu.Font }
     $p = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ FlowDirection = 'TopDown'; AutoSize = $true; WrapContents = $false }
     $dpi = $f.CreateGraphics(); $w = [int](500 * $dpi.DpiX / 96); $dpi.Dispose()   # 화면 배율에 맞춘 창 너비
-    $msg = if ($fix) { ((T 'conn_login') -f $name) + "`n`n" + (T 'conn_login_steps') } else { (T "conn_$name") + $(if ($t.AppOnly) { ' ' + (T "conn_$($name)_app") }) + "`n`n" + (T 'conn_steps') }
+    $msg = if ($fix) { ((T $(if ($errors.Contains($name) -and $errors[$name].Code -eq 'nosub') { 'conn_apikey' } else { 'conn_login' })) -f $name) + "`n`n" + (T 'conn_login_steps') } else { (T "conn_$name") + $(if ($t.AppOnly) { ' ' + (T "conn_$($name)_app") }) + "`n`n" + (T 'conn_steps') }
     $p.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = $msg; AutoSize = $true; MaximumSize = (New-Object System.Drawing.Size $w, 0) }))
     $p.Controls.Add((New-Object System.Windows.Forms.TextBox -Property @{ Text = $cmd; ReadOnly = $true; Multiline = $true; TabStop = $false; Width = $w; Height = [int]($w / 10); Font = (New-Object System.Drawing.Font('Consolas', 10)) }))
     $row = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ AutoSize = $true; WrapContents = $false }
@@ -892,7 +898,11 @@ function Show-Connect([string]$name) {   # 못 찾은 도구: 공식 명령으�
                         Write-Log "$name 로그인 창 열기"; $status.Text = T 'conn_login_started'
                     } catch { Write-Log "$name 로그인 창 실패: $_"; $status.Text = T 'conn_launchfail' }
                 }
-                'retry' { $errors.Remove($name); Start-Refresh @($name); Show-Lines; $status.Text = T 'conn_retry' }
+                'retry' {
+                    if ($jobs.Contains($name)) { $again[$name] = $true } else { Start-Refresh @($name) }   # 로그인 전에 시작한 읽기는 결과를 버리고 다시 읽음
+                    Show-Lines
+                    $status.Text = if ($errors.Contains($name) -and $errors[$name].Code -eq 'busy') { Get-ErrorText $name } else { T 'conn_retry' }
+                }
                 'copy' { try { [System.Windows.Forms.Clipboard]::SetText($cmd); $status.Text = T 'conn_copied' } catch { $status.Text = T 'conn_copyfail' } }   # 다른 프로그램이 클립보드를 잡고 있으면 실패
                 'find' {
                     Find-Tools
@@ -970,13 +980,13 @@ function Show-Note([string]$title, [string]$text, [string]$kind) {
 
 function Start-Refresh([string[]]$only, [switch]$Auto) {
     if (-not $only) { $script:lastRefresh = [datetime]::UtcNow }   # 한 도구만 다시 읽을 때는 전체 갱신 일정을 밀지 않음
-    Find-Tools
+    Find-Tools; Update-Icon
     foreach ($name in @(Get-Shown)) {
         if (($only -and $name -notin $only) -or $jobs.Contains($name)) { continue }
         # 3번 연속 실패한 도구(로그인 안 됨 등)는 자동 갱신 때 30분에 한 번만 시도. 메뉴를 열면 바로 시도
         $e = $errors[$name]
         # 요청이 너무 잦다고 거절당한 도구는 메뉴를 열어도 30분 쉼 (계속 두드리면 더 오래 막힐 수 있음)
-        if ($e -and (($Auto -and $e.Fails -ge 3) -or $e.Code -eq 'busy') -and ((Get-Date) - $e.Time).TotalMinutes -lt 30) { continue }
+        if ($e -and (($Auto -and $e.Fails -ge 3) -or $e.Code -eq 'busy') -and ([datetime]::UtcNow - $e.Time).TotalMinutes -lt 30) { continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
         [void]$ps.AddScript($jobScript).AddArgument($tools[$name].Get).AddArgument($tools[$name].Path).AddArgument($pids).AddArgument($hooksOff)
         $jobs[$name] = @{ PS = $ps; Handle = $ps.BeginInvoke(); Path = $tools[$name].Path }
@@ -995,17 +1005,17 @@ $poll.add_Tick({
         $changed = $true
         try { $out = @($j.PS.EndInvoke($j.Handle)) } catch { $out = @([pscustomobject]@{ Error = 'fail'; Detail = "$($_.Exception.InnerException.Message)" }) }
         $j.PS.Dispose(); $jobs.Remove($name)
-        if ($j.Path -ne $tools[$name].Path) { $stale += $name; continue }   # 읽는 도중에 실행 파일이 바뀜 -> 버리고 다시 읽음
+        if ($j.Path -ne $tools[$name].Path -or $again.Contains($name)) { $again.Remove($name); $stale += $name; continue }   # 읽는 도중에 실행 파일이 바뀌었거나 "다시 읽기"를 누름 -> 버리고 다시 읽음
         $err = @($out | Where-Object { $_.Error }) | Select-Object -First 1
         if (-not $out.Count) { $err = [pscustomobject]@{ Error = 'nodata'; Detail = '' } }
         if ($err) {
             # 실패해도 마지막 정상값은 그대로 둠. 일시적 실패(시간 초과 등)는 1분 뒤 한 번만 다시 시도
             $prev = $errors[$name]
-            $errors[$name] = @{ Code = $err.Error; Retry = ($err.Error -in 'timeout', 'fail', 'net') -and -not $prev; Fails = 1 + $(if ($prev) { $prev.Fails } else { 0 }); Time = Get-Date }
+            $errors[$name] = @{ Code = $err.Error; Retry = ($err.Error -in 'timeout', 'fail', 'net') -and -not $prev; Fails = 1 + $(if ($prev) { $prev.Fails } else { 0 }); Time = [datetime]::UtcNow }
             Write-Log "$name $($err.Error): $($err.Detail)"
-            if ($err.Error -in 'login', 'nosub' -and $settings.alert -and -not ($prev -and $prev.Code -eq $err.Error)) { Show-Note ((T 'note_login') -f $name) ((T 'note_login_text') -f $name) 'Warning' }
+            if ($err.Error -eq 'login' -and $settings.alert -and -not $loginNoted.Contains($name) -and $name -in @(Get-Shown)) { $loginNoted[$name] = $true; Show-Note ((T 'note_login') -f $name) ((T 'note_login_text') -f $name) 'Warning' }
         } else {
-            $results[$name] = $out; $errors.Remove($name); $okTime[$name] = Get-Date
+            $results[$name] = $out; $errors.Remove($name); $loginNoted.Remove($name); $okTime[$name] = Get-Date
             Test-Alert $name
         }
     }
@@ -1020,17 +1030,17 @@ $poll.add_Tick({
 $clock = New-Object System.Windows.Forms.Timer
 $clock.Interval = 60 * 1000
 $clock.add_Tick({
-    $l = Test-LightTheme
-    if ($l -ne $script:light) { $script:light = $l; Update-Icon }
+    $theme = Test-LightTheme
+    if ($theme -ne $script:light) { $script:light = $theme; Update-Icon }
     if ($jobs.Count) { return }
     $now = Get-Date
-    # 자리를 비우면 덜 자주 읽음 (CLI 실행은 CPU·메모리를 꽤 씀): 15분 넘게 -> 최소 15분, 1시간 넘게 -> 1시간. 돌아오면 1분 안에 바로 갱신
+    # 자리를 비우면 덜 자주 읽음 (CLI 실행은 CPU·메모리를 꽤 씀): 15분 넘게 -> 최소 15분, 1시간 넘게 -> 1시간. 돌아오면 원래 간격으로
     $idle = [UsageTray.Native]::IdleMs()
     $minutes = if ($idle -gt 60 * 60 * 1000) { 60 } elseif ($idle -gt 15 * 60 * 1000) { [math]::Max(15, $settings.interval) } else { $settings.interval }
     $due = $lastRefresh.AddMinutes($minutes) -le [datetime]::UtcNow
-    if (-not $due) { $due = [bool](@($results.Values | ForEach-Object { $_ }) | Where-Object { $_.Reset -is [datetime] -and $_.Reset -lt $now -and $_.Reset.ToUniversalTime() -gt $lastRefresh }) }
     $shown = @(Get-Shown)
-    $retry = @($errors.Keys | Where-Object { $errors[$_].Retry -or ($errors[$_].Code -eq 'busy' -and $_ -in $shown -and ((Get-Date) - $errors[$_].Time).TotalMinutes -ge 30) })
+    if (-not $due) { $due = [bool](@($shown | ForEach-Object { $results[$_] }) | Where-Object { $_.Reset -is [datetime] -and $_.Reset -lt $now -and $_.Reset.ToUniversalTime() -gt $lastRefresh }) }
+    $retry = @($errors.Keys | Where-Object { $errors[$_].Retry -or ($errors[$_].Code -eq 'busy' -and $_ -in $shown -and ([datetime]::UtcNow - $errors[$_].Time).TotalMinutes -ge 30) })
     if (-not $due -and -not $retry) { return }
     if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object SessionId -eq $mySession) { return }   # 잠금 화면 동안은 안 읽음 (풀리면 다음 1분 안에 갱신)
     foreach ($r in $retry) { $errors[$r].Retry = $false }

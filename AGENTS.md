@@ -46,7 +46,7 @@ The user of this folder may ask you to customize Bars Left (an AI usage tray ico
 - **Refresh**: poll timer, 1-minute clock timer, `Start-Refresh`.
 
 ## Redistributing a modified version
-Codex usage is read through `codex app-server`. OpenAI does not permit app-server authentication in commercial or hosted services, so keep derivatives personal / free open source, or switch Codex to an officially supported method.
+Codex usage is read through `codex app-server`. OpenAI does not permit app-server authentication in commercial or hosted services, and this app's own license (PolyForm Noncommercial, see `LICENSE`) allows noncommercial use only. Keep derivatives noncommercial, and keep `LICENSE` with its `Required Notice` line.
 
 ## Data
 User settings and the log are in `%APPDATA%\AIUsageTray` (`settings.json`, `log.txt`).

@@ -18,7 +18,7 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 - 아래 중 하나 이상 설치하고 로그인돼 있어야 해요. 터미널용 CLI가 없어도 Claude 데스크톱 앱이나 Codex 데스크톱 앱만 있으면 그 안에 든 걸 찾아서 써요.
   - `claude` (Claude Code, 또는 Claude 데스크톱 앱의 Claude Code): Pro/Max 구독으로 로그인했을 때만 사용량이 나와요. API 키로 쓰면 안 나와요. 데스크톱 앱만 쓰고 앱에서 Code 탭을 한 번도 안 썼다면 앱 안에 Claude Code가 아직 없어서 못 찾아요. 그럴 땐 메뉴의 "표시할 도구"에서 Claude를 누르면 연결 창이 떠요. 거기서 "설치하고 로그인하기"를 누르면 돼요. (직접 하려면 PowerShell에서 `irm https://claude.ai/install.ps1 | iex`, 그다음 `claude auth login`)
   - `codex` (OpenAI Codex CLI, 또는 Codex 데스크톱 앱): ChatGPT 계정으로 로그인하면 그 계정 한도가 나와요.
-  - `agy` (Google Antigravity CLI, `agy usage` 명령이 있는 v1.5.22 이상): Gemini API 키로 로그인했으면 안 나와요. Antigravity 앱(에디터)에는 agy가 안 들어 있어서 따로 설치해야 해요. 이것도 연결 창에서 할 수 있어요.
+  - `agy` (Google Antigravity CLI, `agy usage` 명령이 있는 v1.5.22 이상. "로그인하기" 버튼은 v1.5.28 이상): Gemini API 키로 로그인했으면 안 나와요. Antigravity 앱(에디터)에는 agy가 안 들어 있어서 따로 설치해야 해요. 이것도 연결 창에서 할 수 있어요.
 
 ## 설치
 
@@ -26,7 +26,7 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 2. 압축 풀기 전에 zip을 오른쪽 클릭해서 속성에 들어간 다음, 아래쪽 "차단 해제"를 체크하고 확인을 눌러요. 이걸 안 하면 실행할 때마다 보안 경고가 떠요.
 3. 계속 둘 폴더에 풀어요. (예: `문서\BarsLeft`)
    - 다운로드 폴더에서 그냥 돌리진 마세요. 나중에 다운로드 폴더를 정리하면 자동 시작이 소리 없이 안 돼요.
-   - 윈도우 기본 압축 풀기를 쓰면 `BarsLeft-v1.0.2\BarsLeft\`처럼 폴더가 한 겹 더 생길 수 있는데, 안쪽 `BarsLeft` 폴더만 옮기면 돼요.
+   - 윈도우 기본 압축 풀기를 쓰면 `BarsLeft-v1.0.3\BarsLeft\`처럼 폴더가 한 겹 더 생길 수 있는데, 안쪽 `BarsLeft` 폴더만 옮기면 돼요.
    - 폴더는 나중에 옮겨도 괜찮아요. 옮기고 한 번 다시 실행하면 자동 시작 경로도 따라 바뀌어요.
 4. `Start-BarsLeft.cmd`를 더블클릭해요. 창은 안 뜨고 작업 표시줄 오른쪽에 아이콘만 생겨요.
    - 파란 "Windows의 PC 보호" 창이 뜨면 2번을 빼먹은 거예요. "추가 정보"를 누르고 "실행"을 누르거나, 2번을 하고 다시 실행하면 돼요.
@@ -45,7 +45,7 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 | 막대 순서 | 위에서 아래로 막대 순서를 골라요. 아이콘, 마우스 올렸을 때 요약, 메뉴에 다 같이 적용돼요. 숨긴 도구는 맨 뒤로 가요. |
 | 막대 색 | 도구마다 채운 칸, 빈 칸 색을 직접 골라요. 색 선택 창의 "사용자 지정 색"에 넣어 둔 색은 저장돼요. "기본값으로"를 누르면 원래 색으로 돌아가요. |
 | 아이콘에 표시할 한도 | 도구마다 따로 골라요. 5시간 한도(기본, 없으면 주간), 주간 한도, 가장 적게 남은 한도(모델별 한도 포함) |
-| 새로고침 간격 | 1분, 5분(기본), 15분, 또는 "직접 입력"으로 1~60분. 15분 넘게 자리를 비우면 15분보다 자주 읽지 않고, 1시간 넘게 비우면 1시간에 한 번만 읽고(돌아오면 1분 안에 갱신), 잠금 화면에선 안 읽어요. |
+| 새로고침 간격 | 1분, 5분(기본), 15분, 또는 "직접 입력"으로 1~60분. 15분 넘게 자리를 비우면 15분보다 자주 읽지 않고, 1시간 넘게 비우면 1시간에 한 번만 읽고(돌아오면 원래 간격으로), 잠금 화면에선 안 읽어요. |
 | 20% 아래로 떨어지면 알림 | 20% 밑으로 내려가면 윈도우 알림을 한 번 띄워요. |
 | 윈도우 시작 시 실행 | 로그인할 때 같이 켜져요. 폴더 경로가 너무 길면 안 켜지고 안내가 떠요. |
 | Language / 언어 | 한국어 / English |
@@ -59,7 +59,7 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 - 로그인 정보나 키가 들어 있는 파일은 안 읽어요. Claude 사용량이 안 나올 때만 `claude auth status`로 로그인돼 있는지 물어보고, 그 답은 저장하지 않아요.
 - AI한테 질문(모델 호출)은 안 보내요.
 - Claude Code 훅(hook)은 사용량을 읽는 동안 안 돌게 꺼 둬요. (회사 정책으로 강제된 훅은 못 꺼요.)
-- `log.txt`에는 켜고 끈 시각이랑 오류만 남아요. 메일 주소, 윈도우 사용자 폴더 이름, 키처럼 생긴 글자는 가려서 저장해요. 그래도 제보하실 땐 한 번 열어 보고 보내 주세요.
+- `log.txt`에는 켜고 끈 시각, 오류, 직접 고른 파일 위치, 설치·로그인 창을 연 기록이 남아요. 메일 주소, 윈도우 사용자 폴더 이름, 키처럼 생긴 글자는 가려서 저장하는데, 다 걸러진다고 장담은 못 해요. 제보하실 땐 꼭 한 번 열어 보고 보내 주세요.
 
 ## 안 될 때
 
@@ -68,7 +68,8 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 - "응답이 없어요" / "인터넷 연결을 확인해 주세요": 네트워크가 끊겼거나 CLI가 멈춘 경우예요. 1분 뒤에 한 번 더 시도하고, 그동안은 마지막으로 읽은 값을 보여줘요.
 - 마우스 올렸을 때 숫자 뒤에 `!`: 이번엔 못 읽어서 예전 값을 보여주는 중이라는 뜻이에요. 메뉴를 열면 이유랑 몇 시 값인지 나와요.
 - "(못 찾음, 눌러서 연결)"로 나옴: 눌러서 뜨는 연결 창에서 "설치하고 로그인하기"를 누르면 PowerShell 창이 열려서 공식 설치 명령으로 설치하고 로그인까지 이어서 해요. 끝나면 "다시 찾기"를 눌러 주세요. 이미 깔려 있는데 이렇게 나오면 메뉴에서 "지금 새로고침"을 눌러 보세요. npm, WinGet, Scoop, 데스크톱 앱, VS Code·Cursor 확장 같은 흔한 설치 위치는 알아서 찾아요. 그래도 못 찾으면 "표시할 도구 > 실행 파일 위치 직접 지정"에서 `claude.exe`(또는 `claude.cmd`) 같은 파일을 직접 골라 주세요. 위치를 모르겠으면 터미널에서 `where.exe claude`를 쳐 보면 나와요. 데스크톱 앱 실행 파일(Claude 앱, Codex 앱 자체)은 고르면 안 돼요. 사용량은 CLI로만 읽을 수 있어서, 고르면 안내 창이 떠요. WSL(리눅스) 안에만 깔린 경우나 웹으로만 쓰는 경우는 지원 안 해요.
-- "로그인이 풀렸어요" / "구독 계정 로그인이 필요해요": CLI 로그인이 풀렸거나 API 키로 쓰는 중이에요. 메뉴에서 그 줄을 누르면 바로 다시 로그인할 수 있어요. 아래 "로그인이 풀렸을 때"를 봐 주세요.
+- "로그인이 풀렸어요": 메뉴에서 그 줄을 누르면 바로 다시 로그인할 수 있어요. 아래 "로그인이 풀렸을 때"를 봐 주세요.
+- "API 키로 쓰는 중이라 사용량이 안 보여요": 구독 계정이 아니라 API 키로 실행되고 있어서, 로그인만 다시 해서는 안 나와요. API 키 설정(Claude는 윈도우 환경 변수 `ANTHROPIC_API_KEY`, agy는 Gemini API 키 설정)을 빼고 앱을 껐다 켜 주세요. 다른 프로그램이 그 키를 쓸 수도 있어서 앱이 대신 지우지는 않아요.
 - "직접 고른 파일로 사용량을 못 읽었어요": 그 줄을 누르면 같은 창이 떠요. 로그인하거나 "파일 직접 고르기"로 다른 파일을 고르면 돼요. 메뉴의 "자동으로 찾기로 되돌리기"도 있어요.
 - 백신 경고: 창 없이 돌리려고 `conhost.exe --headless`를 쓰는데, 일부 보안 프로그램이 이걸 수상하게 볼 수 있어요. 스크립트(`usage-tray.ps1`)는 그냥 열어서 내용을 볼 수 있어요.
 - 배율을 바꾼 뒤 아이콘이 흐림: 껐다가 다시 켜 주세요.
@@ -98,7 +99,7 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 3. 폴더에 있는 `AGENTS.md`(그리고 `CLAUDE.md`, `GEMINI.md`)는 AI 도구가 알아서 읽는 안내 파일이에요. 파일 구조랑 꼭 지켜야 할 규칙(특히 UTF-8 BOM으로 저장하기)이 적혀 있어서, AI가 앱을 망가뜨리는 걸 막아 줘요.
 4. 고친 뒤엔 메뉴에서 "종료"를 누르고 `Start-BarsLeft.cmd`를 다시 실행하세요.
 
-고친 버전을 다시 배포하실 거라면: Codex 사용량은 `codex app-server`로 읽는데, OpenAI가 이 방식을 상업용이나 호스팅 서비스에는 허용하지 않아요. 개인용이나 무료 오픈소스로만 배포해 주세요.
+고친 버전을 다시 배포하실 거라면: Codex 사용량은 `codex app-server`로 읽는데, OpenAI가 이 방식을 상업용이나 호스팅 서비스에는 허용하지 않아요. 그래서 돈을 받지 않는 비상업적 용도로만 배포해 주세요.
 
 ## 삭제
 
@@ -110,7 +111,12 @@ Claude Code, Codex, Antigravity(agy) 남은 사용량을 작업 표시줄 아이
 
 ## 라이선스
 
-MIT예요(`LICENSE` 파일). 마음대로 고치고 다시 배포하셔도 되는데, 원래 저작권 문구(`Copyright (c) 2026 mattewbel`)랑 라이선스 문구는 남겨 주세요. 있는 그대로 드리는 거라 쓰다가 생긴 문제는 책임지지 못해요.
+비상업적으로는 마음대로 쓰고, 고치고, 다시 배포하셔도 돼요. 상업적으로 쓰는 것만 안 돼요. (팔거나, 유료 제품·서비스에 넣거나, 돈 버는 일에 쓰는 것)
+
+- 정식 이름은 PolyForm Noncommercial License 1.0.0이고, 전체 내용은 `LICENSE` 파일에 있어요(영어). 이 설명과 다르면 `LICENSE` 파일이 우선이에요.
+- 다시 배포하실 땐 `LICENSE` 파일을 같이 넣어 주세요. 맨 위 `Required Notice: Copyright (c) 2026 mattewbel ...` 줄도 남겨 주세요.
+- v1.0.2까지는 MIT로 배포했고, 그 버전들은 그대로 MIT예요.
+- 있는 그대로 드리는 거라 쓰다가 생긴 문제는 책임지지 않아요.
 
 개인이 만든 앱이고 Anthropic, OpenAI, Google과는 관계없어요. Claude, Codex, Antigravity는 각 회사 상표예요.
 
@@ -130,7 +136,7 @@ A small Windows tray app that shows how much Claude Code, OpenAI Codex and Googl
 ### Requirements
 
 - Windows 10/11. It runs on the built-in PowerShell 5.1, so there's nothing else to install.
-- At least one of `claude`, `codex` or `agy` (v1.5.22+), logged in. Claude needs a Pro/Max login and agy a Google account login; API-key logins don't have usage limits to show. Codex shows your ChatGPT plan limits. If you only have the Claude or Codex desktop app, the app finds the CLI bundled inside it. If you've never used the Code tab in the Claude desktop app, there's no Claude Code inside it yet. In that case click Claude under Tools to show; a connect window opens, and "Install and log in" does the rest. (By hand: `irm https://claude.ai/install.ps1 | iex` in PowerShell, then `claude auth login`.) The Antigravity app (editor) doesn't include agy either, so agy needs its own install, which the connect window can also do.
+- At least one of `claude`, `codex` or `agy` (v1.5.22+; the "Log in" button needs v1.5.28+), logged in. Claude needs a Pro/Max login and agy a Google account login; API-key logins don't have usage limits to show. Codex shows your ChatGPT plan limits. If you only have the Claude or Codex desktop app, the app finds the CLI bundled inside it. If you've never used the Code tab in the Claude desktop app, there's no Claude Code inside it yet. In that case click Claude under Tools to show; a connect window opens, and "Install and log in" does the rest. (By hand: `irm https://claude.ai/install.ps1 | iex` in PowerShell, then `claude auth login`.) The Antigravity app (editor) doesn't include agy either, so agy needs its own install, which the connect window can also do.
 
 ### Install
 
@@ -151,7 +157,8 @@ Refresh now, Tools to show (tools that weren't found say "not found, click to co
 - "No response" / "Check your internet connection": it tries again after a minute and keeps showing the last values in the meantime.
 - A `!` after a number in the hover text means it's an older value from the last successful read.
 - Shown as "(not found, click to connect)": click it, then "Install and log in" in the connect window. A PowerShell window opens, installs it with the official command and starts the login. Click "Find again" when you're done. If it's already installed, the app checks the usual places (npm, WinGet, Scoop, desktop apps, VS Code / Cursor extensions). If it still can't find it, pick the file under Tools to show > Set executable location. `where.exe claude` in a terminal shows where it is. Don't pick the desktop app itself (the Claude or Codex app); usage can only be read through the CLI, so you'll get a message instead. WSL-only installs aren't supported.
-- "Logged out" / "Needs a subscription login": the CLI's login expired or it's using an API key. Click that line in the menu to log in again. See "When a login expires" below.
+- "Logged out": click that line in the menu to log in again. See "When a login expires" below.
+- "Using an API key, so there's no usage to show": the CLI is running with an API key instead of your subscription, so logging in again isn't enough. Remove the API key setting (Claude: the `ANTHROPIC_API_KEY` environment variable, agy: its Gemini API key setting), then restart the app. It won't remove the key for you, since other programs may use it.
 - "Couldn't read usage with the file you picked": click that line for the same window. Log in, or use "Choose file" to pick another file. "Find automatically again" in the menu works too.
 - Antivirus warning: the launcher uses `conhost.exe --headless` to run without a window. `usage-tray.ps1` is plain text if you want to check what it does.
 
@@ -174,7 +181,7 @@ You also get one Windows notification when it happens, unless "Notify below 20%"
 ### Privacy
 
 - The app itself doesn't send anything. No networking code, no telemetry, no update check. Only when you click "Install and log in" or "Log in" in the connect window does it open a visible PowerShell window that runs the vendor's official install or login command.
-- Settings and the log live only in `%APPDATA%\AIUsageTray` (on a managed work PC that folder might be redirected to a server). Emails, your user folder name and anything that looks like a key are masked in the log.
+- Settings and the log live only in `%APPDATA%\AIUsageTray` (on a managed work PC that folder might be redirected to a server). Emails, your user folder name and anything that looks like a key are masked in the log, but have a quick look before you attach it to an issue.
 - It just runs the CLIs you already have (`claude -p /usage`, `codex app-server`, `agy usage`) and reads the output. The CLIs get the numbers from their own services the same way they always do, and the app doesn't add anything to that.
 - It never sends prompts and never reads credential files. Only when Claude usage can't be read, it runs `claude auth status` to check whether you're logged in, and doesn't save the answer. Your Claude Code hooks are turned off while it reads usage (except ones enforced by company policy).
 
@@ -191,6 +198,6 @@ The whole app is one text file, `usage-tray.ps1`. Open the folder in Codex, Clau
 
 ### License
 
-MIT (see `LICENSE`), Copyright (c) 2026 mattewbel. Provided as is, no warranty.
+PolyForm Noncommercial 1.0.0 (see `LICENSE`), Copyright (c) 2026 mattewbel. Use it, change it and share it for any noncommercial purpose; commercial use isn't allowed. If you share it, include `LICENSE` with its `Required Notice` line. Versions up to v1.0.2 were released under MIT and stay that way. Provided as is, no warranty.
 
 Not affiliated with Anthropic, OpenAI or Google. Claude, Codex and Antigravity are trademarks of their owners.
