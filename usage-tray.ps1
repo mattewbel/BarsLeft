@@ -3,7 +3,7 @@
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.4'
+$version = '1.0.5'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -245,6 +245,17 @@ function Get-Cells([int]$size, [string]$shape, [int]$n, [int]$row, [int]$active)
     foreach ($i in 0..4) { , @($x, $y, $widths[$i], $h); $x += $widths[$i] + 1 }
 }
 
+# 아이콘 막대에 쓸 값. 도구마다 메뉴 [아이콘에 표시할 한도]에서 고른 한도 (5h / week / min)
+function Get-IconValue([string]$name) {
+    $basis = $settings["basis$name"]
+    # "둘 중 적게 남은 쪽"이 아니면 Claude의 모델별 주간 한도(Sonnet only 등)는 뺌
+    # agy는 제미나이 한도만 봄 (agy 안의 Claude/GPT 한도는 메뉴에만 보임)
+    $u = @($results[$name] | Where-Object { $_ -and -not ($basis -ne 'min' -and $name -eq 'Claude' -and $_.Name) -and -not ($name -eq 'agy' -and $_.Name -ne 'Gemini') })
+    if (-not $u.Count) { return $null }
+    if ($basis -ne 'min') { $pick = @($u | Where-Object Window -eq $basis); if ($pick.Count) { $u = $pick } }   # 그 한도가 없는 도구는 있는 것 중 가장 적은 값
+    ($u | Measure-Object Left -Minimum).Minimum
+}
+
 if ($SelfTest) {
     $settings.lang = 'ko'
     $c = @(Convert-ClaudeUsage "Current session: 48% used 쨌 resets Dec 10, 10:59pm (Asia/Seoul)`nCurrent week (all models): 66% used · resets Dec 13, 3:59am (Asia/Seoul)`nCurrent week (Sonnet only): 10% used · resets Dec 13, 4am (Asia/Seoul)")
@@ -255,6 +266,9 @@ if ($SelfTest) {
     $a = @(Convert-AgyUsage "Gemini Models`tWeekly Limit Remaining`t93%`t2026-12-17T01:08:45Z`nClaude and GPT models`tFive Hour Limit Remaining`t100%`t")
     $f = @($a | ForEach-Object { Format-Usage 'agy' $_ })
     if ($a.Count -ne 2 -or $f[0] -notmatch ('Gemini 주간  93% 남음   \(' + ([datetime]'2026-12-17T01:08:45Z').ToString('MM/dd', [cultureinfo]::InvariantCulture)) -or $f[1] -notmatch 'Claude/GPT 5시간  100% 남음$') { throw "agy 해석 오류: $($f -join ' | ')" }
+    $results = @{ agy = @(Convert-AgyUsage "Gemini Models`tWeekly Limit Remaining`t76%`t`nGemini Models`tFive Hour Limit Remaining`t90%`t`nClaude and GPT models`tWeekly Limit Remaining`t49%`t`nClaude and GPT models`tFive Hour Limit Remaining`t55%`t") }
+    $v = foreach ($b in '5h', 'week', 'min') { $settings.basisagy = $b; Get-IconValue 'agy' }
+    if (($v -join ',') -ne '90,76,76') { throw "agy 아이콘 값 오류: $($v -join ',')" }
     if ((Test-Usage @() 'Please run /login').Error -ne 'login' -or (Test-Usage @() 'Sign in to use Claude Code').Error -ne 'login' -or (Test-Usage @() 'Total cost: $0.0000 Usage: 0 input').Error -ne 'nosub' -or (Test-Usage @() 'API Error: 429 rate_limit_error').Error -ne 'busy' -or (Test-Usage @() '{"code":"rate_limit_exceeded"}').Error -ne 'busy' -or (Test-Usage @() 'HTTP/2 429').Error -ne 'busy' -or (Test-Usage @() '{"rateLimitReachedType":null,"ms":4012}').Error -ne 'nodata' -or (Test-Usage @() '401 Unauthorized').Error -ne 'login' -or (Test-Usage @() 'Not signed in').Error -ne 'login' -or (Test-Usage @() '{"rateLimits":{"primary":null}}').Error -eq 'busy' -or (Test-Usage @() 'C:\tools\429\x.cmd: connection refused').Error -ne 'net' -or (Test-Usage @() 'HTTP 429 Too Many Requests. Total cost: $0').Error -ne 'busy' -or (Test-Usage @() 'something else').Error -ne 'nodata') { throw '오류 분류 오류' }
     if ((Test-Usage @() 'Error: getaddrinfo ENOTFOUND api.example.com').Error -ne 'net' -or (Test-Usage @() 'fetch failed').Error -ne 'net') { throw '인터넷 오류 분류 오류' }
     if ((New-Usage '5h' '' 150 $null).Left -ne 100 -or (New-Usage '5h' '' -20 $null).Left -ne 0) { throw '남은 양 범위 오류' }
@@ -404,16 +418,6 @@ $jobScript = 'param($get, $exe, $pids, $hooksOff)' + "`n" + $lib + "`n" +
 function Test-LightTheme { [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', 'SystemUsesLightTheme', 0) -eq 1 }   # 1분마다 불려서 가벼운 방법으로
 $light = Test-LightTheme
 $mySession = (Get-Process -Id $PID).SessionId
-
-# 아이콘 막대에 쓸 값. 도구마다 메뉴 [아이콘에 표시할 한도]에서 고른 한도 (5h / week / min)
-function Get-IconValue([string]$name) {
-    $basis = $settings["basis$name"]
-    # "둘 중 적게 남은 쪽"이 아니면 Claude의 모델별 주간 한도(Sonnet only 등)는 뺌
-    $u = @($results[$name] | Where-Object { $_ -and -not ($basis -ne 'min' -and $name -eq 'Claude' -and $_.Name) })
-    if (-not $u.Count) { return $null }
-    if ($basis -ne 'min') { $pick = @($u | Where-Object Window -eq $basis); if ($pick.Count) { $u = $pick } }   # 그 한도가 없는 도구는 있는 것 중 가장 적은 값
-    ($u | Measure-Object Left -Minimum).Minimum
-}
 
 function Get-BarColor([string]$key) { if ($settings[$key]) { [System.Drawing.ColorTranslator]::FromHtml($settings[$key]) } }   # 사용자가 고른 막대 색 (없으면 $null)
 
