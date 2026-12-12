@@ -3,7 +3,7 @@
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.1'
+$version = '1.0.2'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -55,7 +55,7 @@ function Convert-AgyUsage([string]$text) {
 # 못 읽었을 때 이유를 담은 객체
 function Test-Usage($u, [string]$raw) {
     if ($u.Count) { return $u }
-    $code = if ($raw -match 'log ?in|logged|authenticat') { 'login' } elseif ($raw -match '(?i)network|internet|offline|ENOTFOUND|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|socket|getaddrinfo|unreachable|deadline exceeded|connection') { 'net' } else { 'nodata' }
+    $code = if ($raw -match '(?i)too many requests|rate_limit_error|rate[ _-]limit(ed| exceeded| reached)|\b429\b[^\\/]{0,40}(too many|rate)|(status|code|HTTP)\W{0,3}429\b') { 'busy' } elseif ($raw -match 'log ?in|logged|sign ?in|authenticat') { 'login' } elseif ($raw -match '(?i)network|internet|offline|ENOTFOUND|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|socket|getaddrinfo|unreachable|deadline exceeded|connection') { 'net' } elseif ($raw -match 'Total cost:|API key') { 'nosub' } else { 'nodata' }   # 로그인 안 됐거나 API 키면 claude -p /usage 가 비용 요약만 출력
     [pscustomobject]@{ Error = $code; Detail = $raw }
 }
 
@@ -90,7 +90,12 @@ function Read-Cli([string]$exe, [string]$arguments, [int]$seconds, $pids, [strin
 function Get-ClaudeUsage($exe, $pids, $hooksOff) {
     # 훅 끔: 안 끄면 갱신할 때마다 사용자의 SessionStart 훅이 실행돼 설정을 덮어쓸 수 있음
     $raw = Read-Cli $exe "-p /usage --no-session-persistence --settings `"$hooksOff`"" 60 $pids 'Claude'
-    Test-Usage @(Convert-ClaudeUsage $raw) $raw
+    $r = Test-Usage @(Convert-ClaudeUsage $raw) $raw
+    if ($r.Error -in 'nosub', 'nodata') {
+        $a = try { Read-Cli $exe 'auth status' 20 $pids 'Claude' } catch { '' }
+        if ($a -match '"loggedIn"\s*:\s*false') { $r.Error = 'login' } elseif ($a -match '"authMethod"\s*:\s*"[^"]*api') { $r.Error = 'nosub' }
+    }
+    $r
 }
 
 function Get-CodexUsage($exe, $pids) {
@@ -99,7 +104,7 @@ function Get-CodexUsage($exe, $pids) {
         [void]$p.StandardError.ReadToEndAsync()
         # PowerShell 5.1은 입력 맨 앞에 BOM을 써 둠 -> 빈 줄을 먼저 보내 그 줄만 버려지게 함
         $p.StandardInput.WriteLine()
-        $p.StandardInput.WriteLine('{"method":"initialize","id":0,"params":{"clientInfo":{"name":"usage_tray","title":"Bars Left","version":"1.0.1"}}}')
+        $p.StandardInput.WriteLine('{"method":"initialize","id":0,"params":{"clientInfo":{"name":"usage_tray","title":"Bars Left","version":"1.0.2"}}}')
         $p.StandardInput.WriteLine('{"method":"initialized"}')
         $p.StandardInput.WriteLine('{"method":"account/rateLimits/read","id":1}')
         $deadline = (Get-Date).AddSeconds(30)
@@ -110,7 +115,7 @@ function Get-CodexUsage($exe, $pids) {
             if ($null -eq $read.Result) { return Test-Usage @() 'codex app-server exited' }
             try { $msg = $read.Result | ConvertFrom-Json } catch { continue }
             if ($msg.id -eq 1) {
-                if ($msg.error) { return [pscustomobject]@{ Error = $(if ($read.Result -match 'auth|login|logged|unauthori|401') { 'login' } elseif ((Test-Usage @() $read.Result).Error -eq 'net') { 'net' } else { 'fail' }); Detail = $read.Result } }
+                if ($msg.error) { $c = (Test-Usage @() $read.Result).Error; return [pscustomobject]@{ Error = $(if ($c -eq 'busy') { 'busy' } elseif ($read.Result -match 'auth|login|logged|unauthori|401' -or $c -eq 'login') { 'login' } elseif ($c -eq 'net') { 'net' } else { 'fail' }); Detail = $read.Result } }
                 return Test-Usage @(Convert-CodexUsage $msg) $read.Result
             }
         }
@@ -128,7 +133,7 @@ function Get-AgyUsage($exe, $pids) {
 # ---------- 설정과 글자 ----------
 $allowed = [ordered]@{
     lang = 'ko', 'en'; scheme = 'tint', 'luma', 'gray', 'comp', 'light', 'black', 'alpha'; shape = 'full', 'classic'
-    basisCodex = '5h', 'week', 'min'; basisClaude = '5h', 'week', 'min'; basisagy = '5h', 'week', 'min'; interval = 1, 5, 15
+    basisCodex = '5h', 'week', 'min'; basisClaude = '5h', 'week', 'min'; basisagy = '5h', 'week', 'min'; interval = 1..60   # 메뉴의 1/5/15분 + 직접 입력. 1시간 넘게 안 읽으면 아이콘·20% 알림이 너무 늦어짐
 }
 $settings = [ordered]@{
     lang = $(if ((Get-UICulture).TwoLetterISOLanguageName -eq 'ko') { 'ko' } else { 'en' })
@@ -141,15 +146,26 @@ $settings = [ordered]@{
 $L = @{
     ko = @{
         title = 'AI 남은 사용량'; loading = '불러오는 중…'; asof = '{0} 기준'; left = '{0}% 남음'; reset = '({0} 리셋)'; w5h = '5시간'; wweek = '주간'
-        err_timeout = '응답이 없어요 (시간 초과)'; err_fail = '읽기 실패'; err_login = '로그인이 필요해요'; err_net = '인터넷 연결을 확인해 주세요'; m_refresh = '지금 새로고침'; tip_stale = '! 표시: 이번에 못 읽어서 이전 값'
-        err_nodata = '사용량을 못 읽었어요 (구독 로그인 확인, 또는 업데이트 필요)'; stale = '(위 값은 {0} 기준)'
-        none = 'claude · codex · agy를 못 찾았어요 ([표시할 도구]에서 위치를 직접 고를 수 있어요)'; allhidden = '[표시할 도구]에서 도구를 골라 주세요'
-        m_tools = '표시할 도구'; notinst = ' (설치 안 됨)'; m_where = '실행 파일 위치 직접 지정'; where_custom = ' (직접 지정)'; where_auto = '자동으로 찾기로 되돌리기'; where_title = '{0} 실행 파일 고르기 (.exe / .cmd)'; m_color = '빈 칸 색'
+        err_timeout = '응답이 없어요 (시간 초과)'; err_fail = '읽기 실패'; err_login = '로그인이 풀렸어요, 눌러서 다시 로그인'; err_busy = '요청이 잦다고 잠시 막혔어요 ({0}에 다시 읽어요)'; err_nosub = '구독 계정 로그인이 필요해요 (API 키로는 안 보여요), 눌러서 로그인'; err_net = '인터넷 연결을 확인해 주세요'; m_refresh = '지금 새로고침'; tip_stale = '! 표시: 이번에 못 읽어서 이전 값'
+        err_nodata = '사용량을 못 읽었어요 (구독 로그인 확인, 또는 업데이트 필요)'; err_custom = '직접 고른 파일로 사용량을 못 읽었어요, 눌러서 확인'; stale = '(위 값은 {0} 기준)'
+        allhidden = '[표시할 도구]에서 도구를 골라 주세요'
+        m_tools = '표시할 도구'; notinst = ' (못 찾음, 눌러서 연결)'; notinst_app = ' (앱만 있고 CLI가 없음, 눌러서 연결)'; notfound = ' (못 찾음)'; m_where = '실행 파일 위치 직접 지정'; where_custom = ' (직접 지정)'; where_auto = '자동으로 찾기로 되돌리기'; where_title = '{0} 실행 파일 고르기 (.exe / .cmd)'; where_app = '고른 파일은 데스크톱 앱(또는 에디터) 자체라서 사용량을 못 읽어요. 사용량은 CLI(claude.exe, codex.exe, agy.exe)로 읽어요.'; m_color = '빈 칸 색'
+        conn_title = '{0} 연결하기'; conn_Claude = 'Claude 사용량은 Claude Code(claude.exe)로 읽는데, 이 PC에서 못 찾았어요.'; conn_Claude_app = 'Claude 데스크톱 앱은 있지만, 앱에서 Code 탭을 한 번도 안 썼으면 Claude Code가 아직 없어요.'
+        conn_Codex = 'Codex 사용량은 codex로 읽는데, 이 PC에서 못 찾았어요. Codex 데스크톱 앱을 쓴다면 앱을 한 번 켠 뒤 [다시 찾기]를 눌러 보세요.'; conn_agy = 'agy 사용량은 Antigravity CLI(agy)로 읽는데, 이 PC에서 못 찾았어요.'; conn_agy_app = 'Antigravity 앱(에디터) 안에는 agy가 들어 있지 않아서 따로 설치해야 해요.'
+        conn_steps = "[설치하고 로그인하기]를 누르면 PowerShell 창이 열려서 아래 공식 명령을 실행해요. 회사 서버에서 설치 프로그램을 받아 지금 윈도우 계정에 설치하고, 로그인 화면까지 띄워요. 로그인을 마친 뒤 [다시 찾기]를 눌러 주세요.`n`n이미 다른 곳에 설치돼 있다면 [파일 직접 고르기]로 골라 주세요."
+        b_install = '설치하고 로그인하기'; b_copy = '명령 복사'; b_find = '다시 찾기'; b_pick = '파일 직접 고르기'; b_close = '닫기'
+        conn_started = 'PowerShell 창에서 설치와 로그인을 마친 뒤 [다시 찾기]를 눌러 주세요.'; conn_copied = '복사했어요. PowerShell에 붙여 넣어 실행해 주세요.'; conn_found = '찾았어요! 사용량을 읽는 중이에요. 이 창은 닫아도 돼요.'; conn_notyet = '아직 못 찾았어요. 설치와 로그인이 끝났는지 확인해 주세요.'
+        conn_failed = '설치가 끝나지 않았어요. 위 오류를 확인한 뒤 다시 시도해 주세요.'; conn_launchfail = 'PowerShell 창을 못 열었어요. [명령 복사]로 직접 실행해 주세요.';
+        conn_login = '{0}의 사용량을 못 읽었어요. 로그인이 풀렸거나 API 키로 쓰는 중이면, 구독 계정으로 다시 로그인해야 사용량이 보여요.'
+        conn_login_steps = '"로그인하기"를 누르면 PowerShell 창이 열리고 브라우저에서 로그인하게 돼요. 다 되면 "다시 읽기"를 눌러 주세요. 파일을 잘못 고른 거라면 "파일 직접 고르기"로 바꿀 수 있어요.'
+        b_login = '로그인하기'; b_retry = '다시 읽기'
+        conn_login_started = 'PowerShell 창에서 로그인을 마친 뒤 "다시 읽기"를 눌러 주세요.'; conn_retry = '다시 읽는 중이에요. 잠시 뒤 메뉴에서 확인해 주세요. 이 창은 닫아도 돼요.'
+        note_login = '{0} 로그인이 필요해요'; note_login_text = '트레이 메뉴에서 {0} 줄을 누르면 바로 다시 로그인할 수 있어요.'; conn_copyfail = '복사를 못 했어요. 위 칸의 명령을 직접 선택해서 복사해 주세요.'
         scheme_tint = '같은 색 흐리게 (기본)'; scheme_luma = '같은 색, 밝기 맞춤'; scheme_gray = '회색 통일'
         scheme_comp = '보색 (반대색)'; scheme_light = '같은 색 밝게'; scheme_black = '검정 (빈 칸 숨김)'; scheme_alpha = '같은 색 반투명 (테마에 맞춤)'
         m_shape = '아이콘 모양'; shape_full = '꽉 채움'; shape_classic = '클래식 (투명, 여백)'
         m_basis = '아이콘에 표시할 한도'; basis_5h = '5시간 한도 (없으면 주간)'; basis_week = '주간 한도'; basis_min = '가장 적게 남은 한도'
-        m_interval = '새로고침 간격'; minutes = '{0}분'; m_alert = '20% 아래로 떨어지면 알림'; m_auto = '윈도우 시작 시 실행'; auto_long = '프로그램 폴더 경로가 너무 길어서 자동 시작을 켤 수 없어요. 폴더를 더 짧은 곳(예: 문서\BarsLeft)으로 옮긴 뒤 다시 켜 주세요.'
+        m_interval = '새로고침 간격'; minutes = '{0}분'; iv_custom = '직접 입력'; iv_prompt = '새로고침 간격 (분, 1~60)'; m_alert = '20% 아래로 떨어지면 알림'; m_auto = '윈도우 시작 시 실행'; auto_long = '프로그램 폴더 경로가 너무 길어서 자동 시작을 켤 수 없어요. 폴더를 더 짧은 곳(예: 문서\BarsLeft)으로 옮긴 뒤 다시 켜 주세요.'
         m_order = '막대 순서 (위에서 아래로)'; order_one = '보이는 도구가 하나뿐이에요'
         m_colors = '막대 색'; c_fill = '채운 칸 색…'; c_empty = '빈 칸 색…'; c_reset = '기본값으로'; c_resetall = '모든 막대 색 기본값으로'
         m_folder = '설정·로그 폴더 열기 (v{0})'; quit = '종료'; alert_title = '{0} 사용량 {1}% 남음'
@@ -159,15 +175,26 @@ $L = @{
     }
     en = @{
         title = 'AI usage left'; loading = 'Loading…'; asof = 'as of {0}'; left = '{0}% left'; reset = '(resets {0})'; w5h = '5h'; wweek = 'weekly'
-        err_timeout = 'No response (timed out)'; err_fail = 'Read failed'; err_login = 'Login needed'; err_net = 'Check your internet connection'; m_refresh = 'Refresh now'; tip_stale = '! = last known value'
-        err_nodata = "Couldn't read usage (check subscription login, or update needed)"; stale = '(values above from {0})'
-        none = 'Couldn''t find claude / codex / agy (you can pick the location under [Tools to show])'; allhidden = 'Pick tools under [Tools to show]'
-        m_tools = 'Tools to show'; notinst = ' (not installed)'; m_where = 'Set executable location'; where_custom = ' (custom)'; where_auto = 'Find automatically again'; where_title = 'Choose the {0} executable (.exe / .cmd)'; m_color = 'Empty cell color'
+        err_timeout = 'No response (timed out)'; err_fail = 'Read failed'; err_login = 'Logged out, click to log in again'; err_busy = 'Too many requests for now (trying again at {0})'; err_nosub = "Needs a subscription login (an API key can't show usage), click to log in"; err_net = 'Check your internet connection'; m_refresh = 'Refresh now'; tip_stale = '! = last known value'
+        err_nodata = "Couldn't read usage (check subscription login, or update needed)"; err_custom = "Couldn't read usage with the file you picked, click to check"; stale = '(values above from {0})'
+        allhidden = 'Pick tools under [Tools to show]'
+        m_tools = 'Tools to show'; notinst = ' (not found, click to connect)'; notinst_app = ' (app only, no CLI; click to connect)'; notfound = ' (not found)'; m_where = 'Set executable location'; where_custom = ' (custom)'; where_auto = 'Find automatically again'; where_title = 'Choose the {0} executable (.exe / .cmd)'; where_app = 'That file is the desktop app (or editor) itself, so it can''t read usage. Usage is read through the CLI (claude.exe, codex.exe, agy.exe).'; m_color = 'Empty cell color'
+        conn_title = 'Connect {0}'; conn_Claude = 'Claude usage is read through Claude Code (claude.exe), which wasn''t found on this PC.'; conn_Claude_app = 'The Claude desktop app is installed, but if you''ve never used its Code tab, Claude Code isn''t there yet.'
+        conn_Codex = 'Codex usage is read through codex, which wasn''t found on this PC. If you use the Codex desktop app, open it once and click [Find again].'; conn_agy = 'agy usage is read through the Antigravity CLI (agy), which wasn''t found on this PC.'; conn_agy_app = 'The Antigravity app (editor) doesn''t include agy, so it needs a separate install.'
+        conn_steps = "[Install and log in] opens a PowerShell window that runs the official command below: it downloads the vendor's installer, installs it for your Windows account and starts the login. When you're logged in, click [Find again].`n`nIf it's already installed somewhere else, use [Choose file]."
+        b_install = 'Install and log in'; b_copy = 'Copy command'; b_find = 'Find again'; b_pick = 'Choose file'; b_close = 'Close'
+        conn_started = 'Finish installing and logging in in the PowerShell window, then click [Find again].'; conn_copied = 'Copied. Paste it into PowerShell and run it.'; conn_found = 'Found it! Reading usage now. You can close this window.'; conn_notyet = 'Still not found. Check that installing and logging in finished.'
+        conn_failed = 'The install didn''t finish. Check the error above and try again.'; conn_launchfail = 'Couldn''t open PowerShell. Use [Copy command] and run it yourself.';
+        conn_login = "Couldn't read {0} usage. If it's logged out or using an API key, log in again with your subscription account."
+        conn_login_steps = '"Log in" opens a PowerShell window and a browser sign-in. When it''s done, click "Read again". If you picked the wrong file, use "Choose file".'
+        b_login = 'Log in'; b_retry = 'Read again'
+        conn_login_started = 'Finish logging in in the PowerShell window, then click "Read again".'; conn_retry = 'Reading again. Check the menu in a moment. You can close this window.'
+        note_login = '{0}: please log in again'; note_login_text = 'Click the {0} line in the tray menu to log in again.'; conn_copyfail = 'Couldn''t copy. Select the command above and copy it yourself.'
         scheme_tint = 'Same color, faded (default)'; scheme_luma = 'Same color, matched brightness'; scheme_gray = 'Gray'
         scheme_comp = 'Complementary'; scheme_light = 'Same color, light'; scheme_black = 'Black (hide empty cells)'; scheme_alpha = 'Same color, translucent (follows theme)'
         m_shape = 'Icon style'; shape_full = 'Filled'; shape_classic = 'Classic (transparent, margins)'
         m_basis = 'Limit shown on icon'; basis_5h = '5-hour limit (weekly if none)'; basis_week = 'Weekly limit'; basis_min = 'Lowest remaining limit'
-        m_interval = 'Refresh every'; minutes = '{0} min'; m_alert = 'Notify when below 20%'; m_auto = 'Start with Windows'; auto_long = 'The app folder path is too long for Windows autostart. Move the folder somewhere shorter (for example Documents\BarsLeft) and try again.'
+        m_interval = 'Refresh every'; minutes = '{0} min'; iv_custom = 'Custom'; iv_prompt = 'Refresh every (minutes, 1-60)'; m_alert = 'Notify when below 20%'; m_auto = 'Start with Windows'; auto_long = 'The app folder path is too long for Windows autostart. Move the folder somewhere shorter (for example Documents\BarsLeft) and try again.'
         m_order = 'Bar order (top to bottom)'; order_one = 'Only one tool is shown'
         m_colors = 'Bar colors'; c_fill = 'Filled cell color…'; c_empty = 'Empty cell color…'; c_reset = 'Reset to default'; c_resetall = 'Reset all bar colors'
         m_folder = 'Open settings/log folder (v{0})'; quit = 'Quit'; alert_title = '{0}: {1}% left'
@@ -225,7 +252,7 @@ if ($SelfTest) {
     $a = @(Convert-AgyUsage "Gemini Models`tWeekly Limit Remaining`t93%`t2026-12-17T01:08:45Z`nClaude and GPT models`tFive Hour Limit Remaining`t100%`t")
     $f = @($a | ForEach-Object { Format-Usage 'agy' $_ })
     if ($a.Count -ne 2 -or $f[0] -notmatch ('Gemini 주간  93% 남음   \(' + ([datetime]'2026-12-17T01:08:45Z').ToString('MM/dd', [cultureinfo]::InvariantCulture)) -or $f[1] -notmatch 'Claude/GPT 5시간  100% 남음$') { throw "agy 해석 오류: $($f -join ' | ')" }
-    if ((Test-Usage @() 'Please run /login').Error -ne 'login' -or (Test-Usage @() 'something else').Error -ne 'nodata') { throw '오류 분류 오류' }
+    if ((Test-Usage @() 'Please run /login').Error -ne 'login' -or (Test-Usage @() 'Sign in to use Claude Code').Error -ne 'login' -or (Test-Usage @() 'Total cost: $0.0000 Usage: 0 input').Error -ne 'nosub' -or (Test-Usage @() 'API Error: 429 rate_limit_error').Error -ne 'busy' -or (Test-Usage @() '{"rateLimits":{"primary":null}}').Error -eq 'busy' -or (Test-Usage @() 'C:\tools\429\x.cmd: connection refused').Error -ne 'net' -or (Test-Usage @() 'HTTP 429 Too Many Requests. Total cost: $0').Error -ne 'busy' -or (Test-Usage @() 'something else').Error -ne 'nodata') { throw '오류 분류 오류' }
     if ((Test-Usage @() 'Error: getaddrinfo ENOTFOUND api.example.com').Error -ne 'net' -or (Test-Usage @() 'fetch failed').Error -ne 'net') { throw '인터넷 오류 분류 오류' }
     if ((New-Usage '5h' '' 150 $null).Left -ne 100 -or (New-Usage '5h' '' -20 $null).Left -ne 0) { throw '남은 양 범위 오류' }
     $past = (Get-Date).AddHours(-2); $s = $past.ToString('MMM d, h:mmtt', [cultureinfo]'en-US').ToLower()
@@ -257,7 +284,7 @@ if ($SelfTest) {
 
 # ---------- 트레이 앱 ----------
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -Name Native -Namespace UsageTray -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public static uint IdleMs() { var p = new LASTINPUTINFO(); p.cbSize = 8; GetLastInputInfo(ref p); return (uint)Environment.TickCount - p.dwTime; }'
+Add-Type -Name Native -Namespace UsageTray -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public static uint IdleMs() { var p = new LASTINPUTINFO(); p.cbSize = 8; GetLastInputInfo(ref p); return (uint)Environment.TickCount - p.dwTime; }'
 
 $dir = Join-Path $env:APPDATA 'AIUsageTray'
 [void](New-Item -ItemType Directory -Force $dir)
@@ -268,11 +295,13 @@ try {
         if (-not $settings.Contains($p.Name)) { continue }
         if ($allowed.Contains($p.Name) -and $p.Value -notin $allowed[$p.Name]) { continue }   # 손상되거나 모르는 값은 기본값 유지
         if ($p.Name -match '^(fill|empty)' -and "$($p.Value)" -notmatch '^(#[0-9A-Fa-f]{6})?$') { continue }
+        if ($p.Name -eq 'interval' -and "$($p.Value)" -notmatch '^\d+$') { continue }
         if ($p.Name -eq 'order' -and "$($p.Value)" -notmatch '^[A-Za-z,]*$') { continue }
         if ($p.Name -eq 'palette' -and "$($p.Value)" -notmatch '^[0-9,]*$') { continue }
         if ($p.Name -match '^path' -and "$($p.Value)" -notmatch '^([^"]+\.(exe|cmd|bat))?$') { continue }
         $settings[$p.Name] = $p.Value
     }
+    $settings.interval = [int]$settings.interval
     if ($saved.basis -eq 'min') { foreach ($n in 'Codex', 'Claude', 'agy') { $settings["basis$n"] = 'min' } }   # 예전 전체 기준 설정 옮김
 } catch {}
 function Save-Settings {   # 쓰다 꺼져도 설정 파일이 깨지지 않게: 임시 파일에 다 쓴 뒤 한 번에 바꿔치기 (Move-Item -Force는 기존 파일을 먼저 지움)
@@ -302,7 +331,7 @@ Write-Log "start v$version (PS $($PSVersionTable.PSVersion), Windows $([Environm
 
 # PATH에 없을 때 찾아볼 위치 (앞쪽 우선). 셸 설정에서만 PATH에 넣는 설치 방식(fnm 등)이나 PATH를 안 고친 설치도 찾게
 # {0} = 명령 이름. npm 전역 / WinGet / Scoop / Chocolatey / Volta / pnpm / Bun / fnm / nvm-windows
-$managers = '%APPDATA%\npm\{0}.cmd', '%LOCALAPPDATA%\Microsoft\WinGet\Links\{0}.exe', '%USERPROFILE%\scoop\shims\{0}.exe', '%ProgramData%\chocolatey\bin\{0}.exe',
+$managers = '%APPDATA%\npm\{0}.cmd', '%LOCALAPPDATA%\Microsoft\WinGet\Links\{0}.exe', '%ProgramFiles%\WinGet\Links\{0}.exe', '%USERPROFILE%\scoop\shims\{0}.exe', '%ProgramData%\chocolatey\bin\{0}.exe',
     '%LOCALAPPDATA%\Volta\bin\{0}.exe', '%LOCALAPPDATA%\pnpm\{0}.cmd', '%USERPROFILE%\.bun\bin\{0}.exe', '%APPDATA%\fnm\node-versions\*\installation\{0}.cmd', '%APPDATA%\nvm\v*\{0}.cmd'
 $editors = '.vscode', '.vscode-insiders', '.cursor', '.windsurf'   # 확장이 CLI를 통째로 넣어 두는 편집기들
 function Get-AltPaths([string]$cmd, [string[]]$first, [string[]]$ext, [string[]]$last) {
@@ -312,10 +341,13 @@ function Get-AltPaths([string]$cmd, [string[]]$first, [string[]]$ext, [string[]]
 # 메뉴와 아이콘 막대의 순서, 막대 색. Alt: 마지막은 데스크톱 앱 안에 든 CLI (데스크톱 앱만 쓰는 사람)
 $tools = [ordered]@{
     Codex  = @{ Cmd = 'codex'; Get = 'Get-CodexUsage'; Color = [System.Drawing.Color]::White
+        Install = 'irm https://chatgpt.com/codex/install.ps1 | iex'; Login = 'codex login'; App = @()
         Alt = Get-AltPaths 'codex' @('%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe', '%USERPROFILE%\.codex\packages\standalone\current\bin\codex.exe') @('openai.chatgpt-*\bin\windows-*\codex.exe') @('%USERPROFILE%\.codex\packages\app-server-daemon\current\bin\codex.exe', '%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe') }
     Claude = @{ Cmd = 'claude'; Get = 'Get-ClaudeUsage'; Color = [System.Drawing.Color]::FromArgb(216, 90, 48)
-        Alt = Get-AltPaths 'claude' @('%USERPROFILE%\.local\bin\claude.exe') @('anthropic.claude-code-*\resources\native-binary\claude.exe') @('%APPDATA%\Claude\claude-code\*\*\claude.exe', '%APPDATA%\Claude\claude-code\*\claude.exe', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\*\claude.exe', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\claude.exe') }
+        Install = 'irm https://claude.ai/install.ps1 | iex'; Login = 'claude auth login'; App = '%LOCALAPPDATA%\AnthropicClaude\claude.exe', '%LOCALAPPDATA%\Claude-Data\*\*', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude'
+        Alt = Get-AltPaths 'claude' @('%USERPROFILE%\.local\bin\claude.exe') @('anthropic.claude-code-*\resources\native-binary\claude.exe') @(@('%APPDATA%\Claude\claude-code\*\*\claude.exe', '%APPDATA%\Claude\claude-code\*\claude.exe', '%LOCALAPPDATA%\Claude-Data\*\claude-code\*\*\claude.exe', '%LOCALAPPDATA%\Claude-Data\*\claude-code\*\claude.exe', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\*\claude.exe', '%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\claude.exe') -join '|') }
     agy    = @{ Cmd = 'agy'; Get = 'Get-AgyUsage'; Color = [System.Drawing.Color]::FromArgb(55, 138, 221)
+        Install = 'irm https://antigravity.google/cli/install.ps1 | iex'; Login = 'agy login'; App = @('%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe')
         Alt = Get-AltPaths 'agy' @('%LOCALAPPDATA%\agy\bin\agy.exe', '%USERPROFILE%\.gemini\bin\agy.exe') @() @() }
 }
 $startPath = $env:Path   # 터미널에서 실행했을 때 그 터미널에만 있던 경로도 유지
@@ -324,11 +356,29 @@ function Find-Tools {
     $env:Path = (($startPath, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) | ForEach-Object { [Environment]::ExpandEnvironmentVariables("$_") }) -join ';'
     foreach ($name in $tools.Keys) {
         $t = $tools[$name]; $own = $settings["path$name"]
-        $c = Get-Command $t.Cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        # 직접 고른 파일이 먼저. 앱이 업데이트되면 버전 폴더가 여러 개 남음 -> 가장 최근 것
-        $t.Path = if ($own -and (Test-Path -LiteralPath $own -PathType Leaf)) { $own } elseif ($c) { $c.Source } else { @(foreach ($a in $t.Alt) { Get-Item $a -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }) | Select-Object -First 1 -ExpandProperty FullName }
+        # 예전 버전에서 데스크톱 앱 파일을 골라 둔 경우: 그 설정은 지우고 자동으로 찾기
+        if ($own -and (Test-AppExe $own)) { $settings["path$name"] = ''; $own = ''; Save-Settings; Write-Log "$name 직접 지정 해제: 데스크톱 앱 파일이라 사용량을 못 읽음" }
+        # 직접 고른 파일이 먼저, 그다음 PATH (Get-Command는 못 찾을 때 느려서 폴더마다 직접 확인), 그다음 다른 위치
+        $mine = $own -and (Test-Path -LiteralPath $own -PathType Leaf)
+        $c = $null
+        if (-not $mine) { :path foreach ($d in $env:Path -split ';') { $d = $d.Trim('"').TrimEnd('\'); if (-not $d) { continue }; foreach ($x in '.exe', '.bat', '.cmd') { $p = "$d\$($t.Cmd)$x"; if ([IO.File]::Exists($p) -and -not (Test-AppExe $p)) { $c = $p; break path } } } }
+        $was = $t.Path
+        $t.Path = if ($mine) { $own } elseif ($c) { $c } else {
+            # 앞쪽 위치부터 보고 처음 찾은 곳에서 멈춤. '|'로 묶인 위치들은 그중 가장 최근 것 (앱이 업데이트되면 버전 폴더가 여러 개 남음)
+            foreach ($a in $t.Alt) { $hit = Get-Item ($a -split '\|') -ErrorAction SilentlyContinue | Where-Object { -not (Test-AppExe $_.FullName) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1; if ($hit) { $hit.FullName; break } }
+        }
+        if ($was -and $t.Path -ne $was) { $results.Remove($name); $errors.Remove($name); $okTime.Remove($name); $alerted.Remove($name) }
     }
+    # 데스크톱 앱(에디터)만 있고 CLI가 없으면 그걸 안내. Claude 앱은 Code 탭을 안 써 봤으면 CLI가 없고, Antigravity 앱엔 agy가 안 들어 있음
+    foreach ($t in $tools.Values) { $t.AppOnly = (-not $t.Path) -and [bool](@($t.App) | Where-Object { $_ } | ForEach-Object { Get-Item ([Environment]::ExpandEnvironmentVariables($_)) -ErrorAction SilentlyContinue } | Select-Object -First 1) }
 }
+# 데스크톱 앱·에디터 본체 (사용량 명령을 못 알아들음): 스토어 앱 폴더, 또는 파일 정보가 Claude 앱 / Antigravity 에디터
+function Test-AppExe([string]$file) {
+    if ($file -like "$env:ProgramFiles\WindowsApps\*") { return $true }
+    $v = (Get-Item -LiteralPath $file -ErrorAction SilentlyContinue).VersionInfo
+    [bool]$v -and (($v.ProductName -eq 'Claude' -and $v.CompanyName -like 'Anthropic*') -or ($v.ProductName -eq 'Antigravity' -and $v.CompanyName -like 'Google*'))
+}
+function Get-Missing([string]$name) { if ($tools[$name].AppOnly) { T 'notinst_app' } else { T 'notinst' } }
 # 사용자가 정한 도구 순서. 설정에 없는 도구(새로 추가된 도구 등)는 뒤에 붙이고, 모르는 이름·중복은 버림
 function Get-Order { @(@($settings.order -split ',') + @($tools.Keys) | Where-Object { $_ -cin @($tools.Keys) } | Select-Object -Unique) }
 function Get-Shown { foreach ($name in Get-Order) { if ($tools[$name].Path -and ",$($settings.hidden)," -notlike "*,$name,*") { $name } } }
@@ -346,7 +396,7 @@ $pool = [runspacefactory]::CreateRunspacePool(1, 1); $pool.Open()   # 런스페�
 $jobScript = 'param($get, $exe, $pids, $hooksOff)' + "`n" + $lib + "`n" +
     'try { & $get $exe $pids $hooksOff } catch { [pscustomobject]@{ Error = $(if ("$_" -eq "timeout") { "timeout" } else { "fail" }); Detail = "$_" } }'
 
-function Test-LightTheme { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).SystemUsesLightTheme -eq 1 }
+function Test-LightTheme { [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', 'SystemUsesLightTheme', 0) -eq 1 }   # 1분마다 불려서 가벼운 방법으로
 $light = Test-LightTheme
 $mySession = (Get-Process -Id $PID).SessionId
 
@@ -459,15 +509,25 @@ function Get-DataLines {
     $head = if ($jobs.Count) { T 'loading' } elseif ($updated) { (T 'asof') -f $updated.ToString('HH:mm') } else { '' }
     $want = @("$(T 'title')   $head")   # '-' 는 구분선
     $shown = @(Get-Shown)
-    if (-not $shown.Count) { $want += '-'; $want += T $(if (@($tools.Values | Where-Object { $_.Path }).Count) { 'allhidden' } else { 'none' }) }
+    if (-not $shown.Count) {
+        $want += '-'
+        if (@($tools.Values | Where-Object { $_.Path }).Count) { $want += T 'allhidden' }
+        else { foreach ($n in Get-Order) { $want += $n.PadRight(8) + (Get-Missing $n).Trim(' ()') } }   # 누르면 그 도구의 연결 창 (ItemClicked)
+    }
     foreach ($name in $shown) {
         $want += '-'
         if ($results.Contains($name)) { $want += @($results[$name] | ForEach-Object { Format-Usage $name $_ }) }
         if ($errors.Contains($name)) {
-            $want += $name.PadRight(8) + (T "err_$($errors[$name].Code)") + $(if ($okTime.Contains($name)) { '   ' + ((T 'stale') -f $okTime[$name].ToString('HH:mm')) })
+            $want += $name.PadRight(8) + ((T "err_$(Get-ErrorCode $name)") -f $errors[$name].Time.AddMinutes(30).ToString('HH:mm')) + $(if ($okTime.Contains($name)) { '   ' + ((T 'stale') -f $okTime[$name].ToString('HH:mm')) })
         } elseif (-not $results.Contains($name)) { $want += $name.PadRight(8) + (T 'loading') }
     }
     $want
+}
+
+# 화면에 보일 오류 종류: 직접 고른 파일로 못 읽었으면 custom
+function Get-ErrorCode([string]$name) {
+    $c = $errors[$name].Code
+    if ($c -in 'nodata', 'fail' -and $settings["path$name"] -and $tools[$name].Path -eq $settings["path$name"]) { 'custom' } else { $c }
 }
 
 function Show-Lines {
@@ -511,11 +571,34 @@ function Add-Choices($parent, [string]$key, $options) {
         $it.add_Click({ param($s) Set-Choice $s })
     }
 }
+function Show-Interval($m) {   # 새로고침 간격 메뉴의 체크와 "직접 입력 (N분)…" 글자
+    foreach ($o in @($m.DropDownItems | Where-Object { "$($_.Tag)" -like 'interval=*' })) {
+        if ($o.Tag -eq 'interval=custom') {
+            $own = $settings.interval -notin 1, 5, 15
+            $o.Checked = $own; $o.Text = (T 'iv_custom') + $(if ($own) { ' (' + ((T 'minutes') -f $settings.interval) + ')' }) + '…'
+        } else { $o.Checked = $o.Tag -eq "interval=$($settings.interval)" }
+    }
+}
+function Set-CustomInterval($item) {   # 1~60분 직접 입력
+    $f = New-Object System.Windows.Forms.Form -Property @{ Text = 'Bars Left'; TopMost = $true; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        StartPosition = 'CenterScreen'; AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; Padding = (New-Object System.Windows.Forms.Padding 10); Font = $menu.Font }
+    $p = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ AutoSize = $true; WrapContents = $false }
+    $num = New-Object System.Windows.Forms.NumericUpDown -Property @{ Minimum = 1; Maximum = 60; Value = $settings.interval; Width = [int]($f.Font.Height * 4) }
+    $ok = New-Object System.Windows.Forms.Button -Property @{ Text = 'OK'; DialogResult = 'OK'; AutoSize = $true }
+    $no = New-Object System.Windows.Forms.Button -Property @{ DialogResult = 'Cancel'; Size = (New-Object System.Drawing.Size 0, 0); TabStop = $false }   # Esc로 닫기
+    $p.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = (T 'iv_prompt'); AutoSize = $true; Anchor = 'Left' }))
+    $p.Controls.Add($num); $p.Controls.Add($ok); $p.Controls.Add($no)
+    $f.Controls.Add($p); $f.AcceptButton = $ok; $f.CancelButton = $no; $f.ActiveControl = $num
+    if ($f.ShowDialog() -eq 'OK') { $settings.interval = [int]$num.Value; Save-Settings; Write-Log "새로고침 간격 직접 입력: $($settings.interval)분" }
+    $f.Dispose()
+    Show-Interval $item.OwnerItem
+}
 function Set-Choice($item) {
     $k, $v = $item.Tag -split '=', 2
     $settings[$k] = if ($k -eq 'interval') { [int]$v } else { $v }
-    foreach ($o in $item.Owner.Items) { $o.Checked = ($o -eq $item) }
+    foreach ($o in $item.Owner.Items) { if ($o -is [System.Windows.Forms.ToolStripMenuItem]) { $o.Checked = ($o -eq $item) } }
     Save-Settings
+    if ($k -eq 'interval') { Show-Interval $item.OwnerItem }
     if ($k -in 'lang', 'order') { Build-Menu }   # 도구별 하위 메뉴 순서도 바뀜
     Update-Icon
 }
@@ -612,12 +695,12 @@ function Build-Menu {
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
     $m = New-Item2 (T 'm_tools')
-    foreach ($name in Get-Order) { $it = New-Item2 $name $m; $it.Tag = $name; $it.add_Click({ param($s) Switch-Tool $s.Tag }) }
+    foreach ($name in Get-Order) { $it = New-Item2 $name $m; $it.Tag = $name; $it.add_Click({ param($s) if ($tools[$s.Tag].Path) { Switch-Tool $s.Tag } else { Show-Connect $s.Tag } }) }
     $m.add_DropDownOpening({
         param($s)
         foreach ($it in @($s.DropDownItems | Where-Object { $tools.Contains("$($_.Tag)") })) {
             $installed = [bool]$tools[$it.Tag].Path
-            $it.Enabled = $installed; $it.Text = $it.Tag + $(if (-not $installed) { T 'notinst' })
+            $it.Text = $it.Tag + $(if (-not $installed) { Get-Missing $it.Tag })
             $it.Checked = $installed -and ",$($settings.hidden)," -notlike "*,$($it.Tag),*"
         }
     })
@@ -632,7 +715,7 @@ function Build-Menu {
         foreach ($it in $s.DropDownItems) {
             if ($tools.Contains("$($it.Tag)")) {
                 $p = $tools[$it.Tag].Path
-                $it.Text = "$($it.Tag)…" + $(if ($settings["path$($it.Tag)"] -and $p -eq $settings["path$($it.Tag)"]) { T 'where_custom' } elseif (-not $p) { T 'notinst' })
+                $it.Text = "$($it.Tag)…" + $(if ($settings["path$($it.Tag)"] -and $p -eq $settings["path$($it.Tag)"]) { T 'where_custom' } elseif (-not $p) { T 'notfound' })
                 $it.ToolTipText = $p
             } elseif ($it -is [System.Windows.Forms.ToolStripMenuItem]) { $it.Enabled = [bool]($settings.pathCodex + $settings.pathClaude + $settings.pathagy) }
         }
@@ -675,8 +758,11 @@ function Build-Menu {
     }
 
     $m = New-Item2 (T 'm_interval')
-    $o = [ordered]@{}; foreach ($v in $allowed.interval) { $o["$v"] = (T 'minutes') -f $v }
+    $o = [ordered]@{}; foreach ($v in 1, 5, 15) { $o["$v"] = (T 'minutes') -f $v }
     Add-Choices $m 'interval' $o
+    [void]$m.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $it = New-Item2 '' $m; $it.Tag = 'interval=custom'; $it.add_Click({ param($s) Set-CustomInterval $s })
+    Show-Interval $m
 
     $it = New-Item2 (T 'm_alert'); $it.Checked = [bool]$settings.alert
     $it.add_Click({ param($s) $settings.alert = -not $settings.alert; $s.Checked = $settings.alert; Save-Settings })
@@ -761,10 +847,71 @@ function Select-ToolPath([string]$name) {   # 자동으로 못 찾을 때(특이
     $ok = $dlg.ShowDialog($owner) -eq 'OK'
     $owner.Dispose(); $file = $dlg.FileName; $dlg.Dispose()
     if (-not $ok -or $file -notmatch '^[^"]+\.(exe|cmd|bat)$') { return }
+    # 데스크톱 앱 본체(예전 설치의 claude.exe, 스토어·MSIX 앱)를 고르면 사용량 명령을 못 알아들으니 막고 안내
+    if (Test-AppExe $file) { [void][System.Windows.Forms.MessageBox]::Show((T 'where_app'), 'Bars Left'); if (-not $tools[$name].Path) { Show-Connect $name }; return }
     $settings["path$name"] = $file
     $settings.hidden = (@($settings.hidden -split ',' | Where-Object { $_ -and $_ -ne $name })) -join ','   # 고른 도구는 보이게
     $errors.Remove($name); Save-Settings; Write-Log "$name 위치 직접 지정: $file"
     Start-Refresh @($name); Update-Icon; Show-Lines
+}
+
+function Show-Connect([string]$name) {   # 못 찾은 도구: 공식 명령으로 설치·로그인하거나 파일을 직접 고르게 도와주는 창
+    $t = $tools[$name]
+    $fix = [bool]$t.Path   # CLI는 찾았는데 못 읽음 -> 그 파일로 로그인 (PATH의 다른 CLI가 로그인되는 일 없게 경로를 직접 씀)
+    $login = if ($fix) { "& '$($t.Path -replace "'", "''")'" + ($t.Login -replace '^\S+', '') }
+    $cmd = if ($fix) { $login } else { "$($t.Install)`r`n$($t.Login)" }
+    $f = New-Object System.Windows.Forms.Form -Property @{ Text = 'Bars Left - ' + ((T 'conn_title') -f $name); TopMost = $true; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        StartPosition = 'CenterScreen'; AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; Padding = (New-Object System.Windows.Forms.Padding 10); Font = $menu.Font }
+    $p = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ FlowDirection = 'TopDown'; AutoSize = $true; WrapContents = $false }
+    $dpi = $f.CreateGraphics(); $w = [int](500 * $dpi.DpiX / 96); $dpi.Dispose()   # 화면 배율에 맞춘 창 너비
+    $msg = if ($fix) { ((T 'conn_login') -f $name) + "`n`n" + (T 'conn_login_steps') } else { (T "conn_$name") + $(if ($t.AppOnly) { ' ' + (T "conn_$($name)_app") }) + "`n`n" + (T 'conn_steps') }
+    $p.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = $msg; AutoSize = $true; MaximumSize = (New-Object System.Drawing.Size $w, 0) }))
+    $p.Controls.Add((New-Object System.Windows.Forms.TextBox -Property @{ Text = $cmd; ReadOnly = $true; Multiline = $true; TabStop = $false; Width = $w; Height = [int]($w / 10); Font = (New-Object System.Drawing.Font('Consolas', 10)) }))
+    $row = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ AutoSize = $true; WrapContents = $false }
+    $status = New-Object System.Windows.Forms.Label -Property @{ AutoSize = $true; MaximumSize = (New-Object System.Drawing.Size $w, 0); ForeColor = [System.Drawing.Color]::DarkBlue }
+    foreach ($b in $(if ($fix) { 'login', 'copy', 'retry', 'pick', 'close' } else { 'install', 'copy', 'find', 'pick', 'close' })) {
+        $btn = New-Object System.Windows.Forms.Button -Property @{ Text = (T "b_$b"); Tag = $b; AutoSize = $true }
+        $btn.add_Click({
+            param($s)
+            switch ($s.Tag) {
+                'install' {
+                    # 보이는 PowerShell 창에서 공식 설치 명령 -> 새 PATH 읽기 -> 로그인. 사용자가 눌렀을 때만, 진행 상황이 다 보이게
+                    # 설치 스크립트는 실패하면 exit 해서 창이 닫히므로 따로 띄운 PowerShell에서 실행 (오류 메시지가 창에 남게)
+                    $fail = (T 'conn_failed') -replace "'", "''"
+                    $run = "powershell -NoProfile -ExecutionPolicy Bypass -Command `"$($t.Install)`"; if (`$LASTEXITCODE) { Write-Host '$fail' -ForegroundColor Yellow } else { `$env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + `$env:Path; $($t.Login) }"
+                    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($run))
+                    try {
+                        Start-Process powershell.exe -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', $enc -ErrorAction Stop
+                        $s.Enabled = $false; Write-Log "$name 설치 창 열기"; $status.Text = T 'conn_started'
+                    } catch { Write-Log "$name 설치 창 실패: $_"; $status.Text = T 'conn_launchfail' }
+                }
+                'login' {
+                    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($login))
+                    try {
+                        Start-Process powershell.exe -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', $enc -ErrorAction Stop
+                        Write-Log "$name 로그인 창 열기"; $status.Text = T 'conn_login_started'
+                    } catch { Write-Log "$name 로그인 창 실패: $_"; $status.Text = T 'conn_launchfail' }
+                }
+                'retry' { $errors.Remove($name); Start-Refresh @($name); Show-Lines; $status.Text = T 'conn_retry' }
+                'copy' { try { [System.Windows.Forms.Clipboard]::SetText($cmd); $status.Text = T 'conn_copied' } catch { $status.Text = T 'conn_copyfail' } }   # 다른 프로그램이 클립보드를 잡고 있으면 실패
+                'find' {
+                    Find-Tools
+                    if ($tools[$name].Path) {
+                        $settings.hidden = (@($settings.hidden -split ',' | Where-Object { $_ -and $_ -ne $name })) -join ','
+                        $errors.Remove($name); Save-Settings; Write-Log "$name 다시 찾기: 찾음"
+                        Start-Refresh @($name); Update-Icon; Show-Lines; $status.Text = T 'conn_found'
+                    } else { $status.Text = T 'conn_notyet' }
+                }
+                'pick' { $f.Tag = 'pick'; $f.Close() }
+                'close' { $f.Close() }
+            }
+        })
+        $row.Controls.Add($btn)
+    }
+    $p.Controls.Add($row); $p.Controls.Add($status); $f.Controls.Add($p)
+    [void]$f.ShowDialog()
+    $pick = $f.Tag -eq 'pick'; $f.Dispose()
+    if ($pick) { Select-ToolPath $name }
 }
 
 function Reset-ToolPaths {
@@ -795,7 +942,30 @@ function Test-Alert([string]$name) {
     if ($null -eq $v -or $v -ge 20) { $alerted.Remove($name); return }
     if ($alerted.Contains($name) -or -not $settings.alert) { return }
     $alerted[$name] = $true
-    $tray.ShowBalloonTip(10000, ((T 'alert_title') -f $name, $v), (@($results[$name] | ForEach-Object { Format-Usage $name $_ }) -join "`n"), 'Warning')
+    Show-Note ((T 'alert_title') -f $name, $v) (@($results[$name] | ForEach-Object { (Format-Usage $name $_) -replace "^$name\s+", '' -replace '\s{2,}', ' ' }) -join "`n") 'Warning'
+}
+
+# 윈도우 알림. 트레이 풍선(ShowBalloonTip)은 제목 줄에 앱 이름 대신 "Microsoft.Explorer.Notification.{…}"이 떠서
+# 앱 ID를 등록하고(HKCU\Software\Classes\AppUserModelId\BarsLeft: 이름·아이콘) 그걸로 보냄. 안 되면 예전 풍선으로
+function Show-Note([string]$title, [string]$text, [string]$kind) {
+    try {
+        if (-not $script:noteReady) {
+            $png = Join-Path $dir 'icon.png'
+            $small = New-IconBitmap $settings.scheme $settings.shape
+            $big = New-Object System.Drawing.Bitmap ($iconSize * 4), ($iconSize * 4)
+            $g = [System.Drawing.Graphics]::FromImage($big); $g.InterpolationMode = 'NearestNeighbor'; $g.PixelOffsetMode = 'Half'
+            $g.DrawImage($small, 0, 0, $big.Width, $big.Height); $g.Dispose(); $small.Dispose()
+            $big.Save($png, [System.Drawing.Imaging.ImageFormat]::Png); $big.Dispose()
+            $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\AppUserModelId\BarsLeft')
+            $k.SetValue('DisplayName', 'Bars Left'); $k.SetValue('IconUri', $png); $k.Close()
+            [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+            [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]
+            $script:noteReady = $true
+        }
+        $x = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>' + [Security.SecurityElement]::Escape($title) + '</text><text>' + [Security.SecurityElement]::Escape($text) + '</text></binding></visual></toast>')
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('BarsLeft').Show((New-Object Windows.UI.Notifications.ToastNotification $x))
+    } catch { Write-Log "윈도우 알림 실패, 풍선으로 대신: $($_.Exception.Message)"; $tray.ShowBalloonTip(10000, $title, $text, $kind) }
 }
 
 function Start-Refresh([string[]]$only, [switch]$Auto) {
@@ -805,10 +975,11 @@ function Start-Refresh([string[]]$only, [switch]$Auto) {
         if (($only -and $name -notin $only) -or $jobs.Contains($name)) { continue }
         # 3번 연속 실패한 도구(로그인 안 됨 등)는 자동 갱신 때 30분에 한 번만 시도. 메뉴를 열면 바로 시도
         $e = $errors[$name]
-        if ($Auto -and $e -and $e.Fails -ge 3 -and ((Get-Date) - $e.Time).TotalMinutes -lt 30) { continue }
+        # 요청이 너무 잦다고 거절당한 도구는 메뉴를 열어도 30분 쉼 (계속 두드리면 더 오래 막힐 수 있음)
+        if ($e -and (($Auto -and $e.Fails -ge 3) -or $e.Code -eq 'busy') -and ((Get-Date) - $e.Time).TotalMinutes -lt 30) { continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
         [void]$ps.AddScript($jobScript).AddArgument($tools[$name].Get).AddArgument($tools[$name].Path).AddArgument($pids).AddArgument($hooksOff)
-        $jobs[$name] = @{ PS = $ps; Handle = $ps.BeginInvoke() }
+        $jobs[$name] = @{ PS = $ps; Handle = $ps.BeginInvoke(); Path = $tools[$name].Path }
     }
     if ($jobs.Count) { $poll.Start() }
 }
@@ -817,13 +988,14 @@ function Start-Refresh([string[]]$only, [switch]$Auto) {
 $poll = New-Object System.Windows.Forms.Timer
 $poll.Interval = 300
 $poll.add_Tick({
-    $changed = $false
+    $changed = $false; $stale = @()
     foreach ($name in @($jobs.Keys)) {
         $j = $jobs[$name]
         if (-not $j.Handle.IsCompleted) { continue }
         $changed = $true
         try { $out = @($j.PS.EndInvoke($j.Handle)) } catch { $out = @([pscustomobject]@{ Error = 'fail'; Detail = "$($_.Exception.InnerException.Message)" }) }
         $j.PS.Dispose(); $jobs.Remove($name)
+        if ($j.Path -ne $tools[$name].Path) { $stale += $name; continue }   # 읽는 도중에 실행 파일이 바뀜 -> 버리고 다시 읽음
         $err = @($out | Where-Object { $_.Error }) | Select-Object -First 1
         if (-not $out.Count) { $err = [pscustomobject]@{ Error = 'nodata'; Detail = '' } }
         if ($err) {
@@ -831,13 +1003,17 @@ $poll.add_Tick({
             $prev = $errors[$name]
             $errors[$name] = @{ Code = $err.Error; Retry = ($err.Error -in 'timeout', 'fail', 'net') -and -not $prev; Fails = 1 + $(if ($prev) { $prev.Fails } else { 0 }); Time = Get-Date }
             Write-Log "$name $($err.Error): $($err.Detail)"
+            if ($err.Error -in 'login', 'nosub' -and $settings.alert -and -not ($prev -and $prev.Code -eq $err.Error)) { Show-Note ((T 'note_login') -f $name) ((T 'note_login_text') -f $name) 'Warning' }
         } else {
             $results[$name] = $out; $errors.Remove($name); $okTime[$name] = Get-Date
             Test-Alert $name
         }
     }
+    if ($stale) { Start-Refresh $stale }
     if (-not $jobs.Count) { $poll.Stop(); $script:updated = Get-Date }
     if ($changed) { Update-Icon; if ($menu.Visible) { Show-Lines } }   # 닫힌 메뉴는 열 때(Opening) 새로 만듦
+    # 상주 앱이라 새로고침이 끝나면 다 쓴 메모리를 정리하고 윈도우에 돌려줌 (CLI 출력 처리로 한 번에 수십 MB가 쌓임)
+    if (-not $jobs.Count -and -not $menu.Visible) { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect(); [void][UsageTray.Native]::SetProcessWorkingSetSize([Diagnostics.Process]::GetCurrentProcess().Handle, [IntPtr](-1), [IntPtr](-1)) }
 })
 
 # 1분마다: 갱신할 때가 됐는지 확인 (절전에서 깨어난 뒤, 리셋 시각이 지난 뒤도 여기서 잡힘)
@@ -848,11 +1024,13 @@ $clock.add_Tick({
     if ($l -ne $script:light) { $script:light = $l; Update-Icon }
     if ($jobs.Count) { return }
     $now = Get-Date
-    # 15분 넘게 자리를 비웠으면 최소 15분 간격으로만 읽음 (CLI 실행은 CPU·메모리를 꽤 씀)
-    $minutes = if ([UsageTray.Native]::IdleMs() -gt 15 * 60 * 1000) { [math]::Max(15, $settings.interval) } else { $settings.interval }
+    # 자리를 비우면 덜 자주 읽음 (CLI 실행은 CPU·메모리를 꽤 씀): 15분 넘게 -> 최소 15분, 1시간 넘게 -> 1시간. 돌아오면 1분 안에 바로 갱신
+    $idle = [UsageTray.Native]::IdleMs()
+    $minutes = if ($idle -gt 60 * 60 * 1000) { 60 } elseif ($idle -gt 15 * 60 * 1000) { [math]::Max(15, $settings.interval) } else { $settings.interval }
     $due = $lastRefresh.AddMinutes($minutes) -le [datetime]::UtcNow
     if (-not $due) { $due = [bool](@($results.Values | ForEach-Object { $_ }) | Where-Object { $_.Reset -is [datetime] -and $_.Reset -lt $now -and $_.Reset.ToUniversalTime() -gt $lastRefresh }) }
-    $retry = @($errors.Keys | Where-Object { $errors[$_].Retry })
+    $shown = @(Get-Shown)
+    $retry = @($errors.Keys | Where-Object { $errors[$_].Retry -or ($errors[$_].Code -eq 'busy' -and $_ -in $shown -and ((Get-Date) - $errors[$_].Time).TotalMinutes -ge 30) })
     if (-not $due -and -not $retry) { return }
     if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object SessionId -eq $mySession) { return }   # 잠금 화면 동안은 안 읽음 (풀리면 다음 1분 안에 갱신)
     foreach ($r in $retry) { $errors[$r].Retry = $false }
@@ -866,9 +1044,18 @@ Build-Menu
 Update-Icon
 $tray.Visible = $true
 if ((Get-Autostart) -and (Get-Autostart) -ne $runCmd) { Set-ItemProperty $runKey -Name AIUsageTray -Value $runCmd }   # 폴더를 옮겼으면 자동 시작 경로도 고침
-if ($settings.firstRun) { $tray.ShowBalloonTip(15000, (T 'first_title'), (T 'first_text'), 'Info'); $settings.firstRun = $false; Save-Settings }
+if ($settings.firstRun) { Show-Note (T 'first_title') (T 'first_text') 'Info'; $settings.firstRun = $false; Save-Settings }
 Start-Refresh
 $clock.Start()
+$menu.add_ItemClicked({
+    param($s, $e)
+    if ($e.ClickedItem.Text -match '^(\S+)\s') {
+        $n = $matches[1]
+        if ($tools.Contains($n) -and -not $tools[$n].Path -and $e.ClickedItem.Text -like "*$((Get-Missing $n).Trim(' ()'))") { $menu.Close(); Show-Connect $n }
+        # 로그인 풀림·API 키·직접 고른 파일 문제 줄을 누르면 로그인 도와주는 창
+        elseif ($tools.Contains($n) -and $errors.Contains($n) -and (Get-ErrorCode $n) -in 'login', 'nosub', 'custom' -and $e.ClickedItem.Text -like "*$(T "err_$(Get-ErrorCode $n)")*") { $menu.Close(); Show-Connect $n }
+    }
+})
 $menu.add_Opening({ if (([datetime]::UtcNow - $lastRefresh).TotalSeconds -gt 60) { Start-Refresh }; $autoItem.Checked = Test-AutostartOn; Show-Lines })
 $tray.add_MouseUp({
     param($s, $e)

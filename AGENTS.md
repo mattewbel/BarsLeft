@@ -34,7 +34,9 @@ The user of this folder may ask you to customize Bars Left (an AI usage tray ico
   `settings.json` is ignored), `$L` (all menu text, `ko` and `en`). Add new text to both languages.
 - **`$tools`** (in the tray app part): one entry per tool, with its command, fallback install paths (wildcards allowed, newest match wins; built by `Get-AltPaths` from the shared `$managers` / `$editors` lists plus per-tool paths; includes the CLIs bundled in the Claude / Codex desktop apps),
   parser function and bar color. A path the user picked in the menu (`pathXxx` setting) wins over PATH and the fallbacks. To add a tool: write a `Get-XxxUsage` parser in `$lib`, add an
-  entry to `$tools`, and add `fillXxx` / `emptyXxx` / `basisXxx` / `pathXxx` keys to `$settings` and `basisXxx` to `$allowed`.
+  entry to `$tools` (with `Install` / `Login`, the official commands the connect window `Show-Connect` offers for a tool that
+  wasn't found or needs a login, and `App`, paths of a desktop app that doesn't include the CLI), add `conn_Xxx` text to `$L`,
+  and add `fillXxx` / `emptyXxx` / `basisXxx` / `pathXxx` keys to `$settings` and `basisXxx` to `$allowed`.
   Bar order, menus and the tooltip follow `Get-Order` automatically. Tool names must be letters only
   (the saved `order` setting accepts `[A-Za-z,]`), and the order menu lists every permutation, which
   is fine for 3-4 tools but not for many more.
