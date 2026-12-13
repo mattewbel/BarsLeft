@@ -40,6 +40,10 @@ The user of this folder may ask you to customize Bars Left (an AI usage tray ico
   Bar order, menus and the tooltip follow `Get-Order` automatically. Tool names must be letters only
   (the saved `order` setting accepts `[A-Za-z,]`), and the order menu lists every permutation, which
   is fine for 3-4 tools but not for many more.
+- **Plan cards** (`# ---------- 요금제 카드` section): the user picks a plan per tool in the menu (`planXxx`, display only, never
+  detected). Plan names and tiers (1-4) are in `$plans`; colors are in `$cardLook` / `$cardInk`; `New-Card` draws the background,
+  `Add-Motif` the pattern, `Show-CardRow` each row, and `Set-RowStyle` turns rows into cards. With no plan picked, the rows stay plain
+  text. Don't use or imitate the companies' logos. A new tool also needs a `$plans` entry, `planXxx` in `$settings` and `$allowed`, and a `$cardLook` entry.
 - **Icon drawing**: `Get-Cells` (cell layout), `Get-EmptyColor` (empty-cell color schemes),
   `New-IconBitmap`, `Update-Icon`.
 - **Menu**: `Build-Menu` (settings menu), `Get-DataLines` / `Show-Lines` (usage lines at the top).

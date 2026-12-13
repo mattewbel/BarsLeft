@@ -3,7 +3,7 @@
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.5'
+$version = '1.0.6'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -132,15 +132,23 @@ function Get-AgyUsage($exe, $pids) {
 . ([scriptblock]::Create($lib))
 
 # ---------- 설정과 글자 ----------
+# 사용량 줄을 눌러 고르는 요금제 (표시용, 직접 고름). Tier = 카드 등급: 1 유료($20 이하) / 2 $100 / 3 $200 / 4 $500. {0} = 배 / x
+$plans = @{
+    Codex  = [ordered]@{ go = @('Go', 1); plus = @('Plus', 1); pro100 = @('Pro 100', 2); pro200 = @('Pro 200', 3); pro500 = @('Pro 500', 4) }
+    Claude = [ordered]@{ pro = @('Pro', 1); max = @('Max', 2); ultra = @('Ultra', 3) }
+    agy    = [ordered]@{ plus = @('AI Plus', 1); pro = @('AI Pro', 1); ultra5 = @('AI Ultra 5{0}', 2); ultra20 = @('AI Ultra 20{0}', 3) }
+}
 $allowed = [ordered]@{
     lang = 'ko', 'en'; scheme = 'tint', 'luma', 'gray', 'comp', 'light', 'black', 'alpha'; shape = 'full', 'classic'
     basisCodex = '5h', 'week', 'min'; basisClaude = '5h', 'week', 'min'; basisagy = '5h', 'week', 'min'; interval = 1..60   # 메뉴의 1/5/15분 + 직접 입력. 1시간 넘게 안 읽으면 아이콘·20% 알림이 너무 늦어짐
+    planCodex = @('') + $plans.Codex.Keys; planClaude = @('') + $plans.Claude.Keys; planagy = @('') + $plans.agy.Keys
 }
 $settings = [ordered]@{
     lang = $(if ((Get-UICulture).TwoLetterISOLanguageName -eq 'ko') { 'ko' } else { 'en' })
     scheme = 'tint'; shape = 'full'; basisCodex = '5h'; basisClaude = '5h'; basisagy = '5h'; interval = 5; alert = $true; hidden = ''; order = 'Codex,Claude,agy'; firstRun = $true
     # 막대 색 (비어 있으면 기본 디자인). palette: 색 선택 창의 '사용자 지정 색' 16칸
     fillCodex = ''; fillClaude = ''; fillagy = ''; emptyCodex = ''; emptyClaude = ''; emptyagy = ''; palette = ''
+    planCodex = ''; planClaude = ''; planagy = ''
     pathCodex = ''; pathClaude = ''; pathagy = ''   # 자동으로 못 찾을 때 사용자가 직접 고른 실행 파일
 }
 
@@ -167,9 +175,10 @@ $L = @{
         scheme_comp = '보색 (반대색)'; scheme_light = '같은 색 밝게'; scheme_black = '검정 (빈 칸 숨김)'; scheme_alpha = '같은 색 반투명 (테마에 맞춤)'
         m_shape = '아이콘 모양'; shape_full = '꽉 채움'; shape_classic = '클래식 (투명, 여백)'
         m_basis = '아이콘에 표시할 한도'; basis_5h = '5시간 한도 (없으면 주간)'; basis_week = '주간 한도'; basis_min = '가장 적게 남은 한도'
-        m_interval = '새로고침 간격'; minutes = '{0}분'; iv_custom = '직접 입력'; iv_prompt = '새로고침 간격 (분, 1~60)'; m_alert = '20% 아래로 떨어지면 알림'; m_auto = '윈도우 시작 시 실행'; auto_long = '프로그램 폴더 경로가 너무 길어서 자동 시작을 켤 수 없어요. 폴더를 더 짧은 곳(예: 문서\BarsLeft)으로 옮긴 뒤 다시 켜 주세요.'
+        m_interval = '새로고침 간격'; minutes = '{0}분'; iv_custom = '직접 입력'; iv_prompt = '새로고침 간격 (분, 1~60)'; m_alert = '알림 (20% 아래, 로그인 만료)'; m_auto = '윈도우 시작 시 실행'; auto_long = '프로그램 폴더 경로가 너무 길어서 자동 시작을 켤 수 없어요. 폴더를 더 짧은 곳(예: 문서\BarsLeft)으로 옮긴 뒤 다시 켜 주세요.'
         m_order = '막대 순서 (위에서 아래로)'; order_one = '보이는 도구가 하나뿐이에요'
         m_colors = '막대 색'; c_fill = '채운 칸 색…'; c_empty = '빈 칸 색…'; c_reset = '기본값으로'; c_resetall = '모든 막대 색 기본값으로'
+        plan_none = '요금제 표시 안 함'; times = '배'; card_reset = '{0} 리셋 · {1}'; in_d = '{0}일 뒤'; in_h = '{0}시간 뒤'; in_m = '{0}분 뒤'
         m_folder = '설정·로그 폴더 열기 (v{0})'; quit = '종료'; alert_title = '{0} 사용량 {1}% 남음'
         already = '이미 실행 중이에요. 작업 표시줄 오른쪽(^ 안쪽 포함)의 아이콘을 확인하세요.'
         first_title = 'Bars Left가 켜졌어요'
@@ -197,9 +206,10 @@ $L = @{
         scheme_comp = 'Complementary'; scheme_light = 'Same color, light'; scheme_black = 'Black (hide empty cells)'; scheme_alpha = 'Same color, translucent (follows theme)'
         m_shape = 'Icon style'; shape_full = 'Filled'; shape_classic = 'Classic (transparent, margins)'
         m_basis = 'Limit shown on icon'; basis_5h = '5-hour limit (weekly if none)'; basis_week = 'Weekly limit'; basis_min = 'Lowest remaining limit'
-        m_interval = 'Refresh every'; minutes = '{0} min'; iv_custom = 'Custom'; iv_prompt = 'Refresh every (minutes, 1-60)'; m_alert = 'Notify when below 20%'; m_auto = 'Start with Windows'; auto_long = 'The app folder path is too long for Windows autostart. Move the folder somewhere shorter (for example Documents\BarsLeft) and try again.'
+        m_interval = 'Refresh every'; minutes = '{0} min'; iv_custom = 'Custom'; iv_prompt = 'Refresh every (minutes, 1-60)'; m_alert = 'Notify (below 20%, login expired)'; m_auto = 'Start with Windows'; auto_long = 'The app folder path is too long for Windows autostart. Move the folder somewhere shorter (for example Documents\BarsLeft) and try again.'
         m_order = 'Bar order (top to bottom)'; order_one = 'Only one tool is shown'
         m_colors = 'Bar colors'; c_fill = 'Filled cell color…'; c_empty = 'Empty cell color…'; c_reset = 'Reset to default'; c_resetall = 'Reset all bar colors'
+        plan_none = 'Don''t show a plan'; times = 'x'; card_reset = 'resets {0} · {1}'; in_d = 'in {0}d'; in_h = 'in {0}h'; in_m = 'in {0}m'
         m_folder = 'Open settings/log folder (v{0})'; quit = 'Quit'; alert_title = '{0}: {1}% left'
         already = 'Already running. Look for the icon at the right end of the taskbar (also inside ^).'
         first_title = 'Bars Left is running'
@@ -214,6 +224,20 @@ function Format-Usage([string]$tool, $u) {
     $reset = if ($u.Reset -is [datetime]) { '   ' + ((T 'reset') -f $u.Reset.ToString('MM\/dd HH:mm')) } elseif ($u.Reset) { '   ' + ((T 'reset') -f $u.Reset) } else { '' }
     "$head$("$($u.Name) $win".Trim())  $((T 'left') -f $u.Left)$reset"
 }
+
+# 카드 줄에 따로 놓을 글자: 한도 이름, 숫자, "남음", 리셋
+function Get-RowParts($u, [datetime]$now = (Get-Date)) {
+    $win = switch ($u.Window) { '5h' { T 'w5h' } 'week' { T 'wweek' } default { $u.Window } }
+    $num, $word = ((T 'left') -f $u.Left) -split ' ', 2
+    $at = if ($u.Reset -is [datetime]) { $u.Reset.ToString($(if ($u.Reset.Date -eq $now.Date) { 'HH:mm' } else { 'MM\/dd HH:mm' })) } else { $u.Reset }
+    $d = if ($u.Reset -is [datetime] -and -not ($u.Reset.Kind -eq 'Unspecified' -and [TimeZoneInfo]::Local.IsAmbiguousTime($u.Reset))) { $u.Reset.ToUniversalTime() - $now.ToUniversalTime() }   # 서머타임이 바뀌는 날에도 맞게 UTC로 뺌. 끝나는 날 두 번 오는 시각을 Claude는 구분해 주지 않아서 남은 시간을 안 적음
+    $reset = if ($d -and $d.Ticks -gt 0) {
+        $in = if ($d.TotalDays -ge 1) { (T 'in_d') -f $d.Days } elseif ($d.TotalHours -ge 1) { (T 'in_h') -f $d.Hours } else { (T 'in_m') -f [math]::Max(1, $d.Minutes) }
+        (T 'card_reset') -f $in, $at
+    } elseif ($at) { ((T 'reset') -f $at).Trim(' ()') } else { '' }
+    "$($u.Name) $win".Trim(); $num; $word; $reset
+}
+function Get-PlanName([string]$tool, [string]$id) { $plans[$tool][$id][0] -f (T 'times') }
 
 # 아이콘 칸 배치: 줄 $row 의 5칸 [x, y, 폭, 높이]
 # full: 꽉 채움, 지금 줄어드는 칸($active)만 더 넓게 (여백은 크기에 따라 양옆 0~2px)
@@ -275,7 +299,13 @@ if ($SelfTest) {
     $past = (Get-Date).AddHours(-2); $s = $past.ToString('MMM d, h:mmtt', [cultureinfo]'en-US').ToLower()
     $p = @(Convert-ClaudeUsage "Current session: 10% used · resets $s (Asia/Seoul)")
     if ($p.Count -ne 1 -or $p[0].Reset.Year -ne $past.Year) { throw "방금 지난 리셋이 내년으로 바뀜: $($p[0].Reset)" }
+    $r = (@(Get-RowParts (New-Usage 'week' 'Gemini' 37 ([datetime]'2026-12-17 10:08')) ([datetime]'2026-12-18')) -join '|'), (@(Get-RowParts (New-Usage '5h' '' 3 $null)) -join '|'), (Get-PlanName 'agy' 'ultra20')
+    if (($r -join ' / ') -ne 'Gemini 주간|37%|남음|12/17 10:08 리셋 / 5시간|3%|남음| / AI Ultra 20배') { throw "카드 글자 오류: $($r -join ' / ')" }
+    $now = [datetime]'2026-12-13 15:12'
+    $r = @('2026-12-17 10:08', '2026-12-13 20:09', '2026-12-13 15:47', '2026-12-14 01:00', '2026-12-13 15:00' | ForEach-Object { @(Get-RowParts (New-Usage 'week' '' 37 ([datetime]$_)) $now)[3] }) -join '|'
+    if ($r -ne '3일 뒤 리셋 · 12/17 10:08|4시간 뒤 리셋 · 20:09|35분 뒤 리셋 · 15:47|9시간 뒤 리셋 · 12/14 01:00|15:00 리셋') { throw "남은 시간 표시 오류: $r" }
     $settings.lang = 'en'
+    if ((Get-PlanName 'agy' 'ultra5') -ne 'AI Ultra 5x') { throw '요금제 이름 오류' }
     if ((Format-Usage 'Codex' $x[1]) -notmatch '^Codex   5h  90% left   \(resets ') { throw "영어 표시 오류: $(Format-Usage 'Codex' $x[1])" }
     if ((@(Get-Cells 20 'full' 3 0 2) | ForEach-Object { $_[2] }) -join ',' -ne '3,3,4,3,3') { throw '125% 칸 폭이 바뀜' }
     foreach ($size in 16..48) {   # 사용자 지정 배율이면 18, 22px 같은 크기도 나옴
@@ -301,7 +331,12 @@ if ($SelfTest) {
 
 # ---------- 트레이 앱 ----------
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -Name Native -Namespace UsageTray -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public static uint IdleMs() { var p = new LASTINPUTINFO(); p.cbSize = 8; GetLastInputInfo(ref p); return (uint)Environment.TickCount - p.dwTime; }'
+Add-Type -Name Native -Namespace UsageTray -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, ref bool c, uint d); [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public static uint IdleMs() { var p = new LASTINPUTINFO(); p.cbSize = 8; GetLastInputInfo(ref p); return (uint)Environment.TickCount - p.dwTime; }'
+# 하위 메뉴가 왼쪽으로 열릴 때 ▶ 대신 ◀ 를 그림 (WinForms는 늘 오른쪽 화살표만 그림). 자리가 모자라 반대쪽으로 열릴 때도 맞게, WinForms가 계산한 열릴 위치(DropDownLocation, 비공개)를 봄
+Add-Type -WarningAction SilentlyContinue -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition 'using System.Drawing; using System.Reflection; using System.Windows.Forms; namespace UsageTray { public class MenuRenderer : ToolStripProfessionalRenderer {
+    static readonly PropertyInfo Place = typeof(ToolStripDropDownItem).GetProperty("DropDownLocation", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+    public static bool OpensLeft(ToolStripDropDownItem i) { return i != null && i.HasDropDownItems && ((Point)Place.GetValue(i, null)).X < i.Owner.PointToScreen(i.Bounds.Location).X; }
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { if (OpensLeft(e.Item as ToolStripDropDownItem)) e.Direction = ArrowDirection.Left; base.OnRenderArrow(e); } } }'
 
 $dir = Join-Path $env:APPDATA 'AIUsageTray'
 [void](New-Item -ItemType Directory -Force $dir)
@@ -309,7 +344,7 @@ $settingsFile = Join-Path $dir 'settings.json'; $logFile = Join-Path $dir 'log.t
 try {
     $saved = Get-Content $settingsFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
     foreach ($p in $saved.PSObject.Properties) {
-        if (-not $settings.Contains($p.Name)) { continue }
+        if (-not $settings.Contains($p.Name) -or $p.Value -is [array]) { continue }   # 배열은 아래 -notin 검사를 통과해 버림
         if ($allowed.Contains($p.Name) -and $p.Value -notin $allowed[$p.Name]) { continue }   # 손상되거나 모르는 값은 기본값 유지
         if ($p.Name -match '^(fill|empty)' -and "$($p.Value)" -notmatch '^(#[0-9A-Fa-f]{6})?$') { continue }
         if ($p.Name -eq 'interval' -and "$($p.Value)" -notmatch '^\d+$') { continue }
@@ -319,7 +354,7 @@ try {
         $settings[$p.Name] = $p.Value
     }
     $settings.interval = [int]$settings.interval
-    if ($saved.basis -eq 'min') { foreach ($n in 'Codex', 'Claude', 'agy') { $settings["basis$n"] = 'min' } }   # 예전 전체 기준 설정 옮김
+    if ($saved.basis -is [string] -and $saved.basis -eq 'min') { foreach ($n in 'Codex', 'Claude', 'agy') { $settings["basis$n"] = 'min' } }   # 예전 전체 기준 설정 옮김
 } catch {}
 function Save-Settings {   # 쓰다 꺼져도 설정 파일이 깨지지 않게: 임시 파일에 다 쓴 뒤 한 번에 바꿔치기 (Move-Item -Force는 기존 파일을 먼저 지움)
     try {
@@ -515,8 +550,10 @@ function Remove-MenuItem($it) {   # 미리보기 그림까지 정리
 }
 
 function Get-DataLines {
-    $head = if ($jobs.Count) { T 'loading' } elseif ($updated) { (T 'asof') -f $updated.ToString('HH:mm') } else { '' }
+    $ok = @(Get-Shown | Where-Object { $okTime.Contains($_) -and -not $errors.Contains($_) } | ForEach-Object { $okTime[$_] } | Sort-Object)   # 도구마다 읽은 때가 다르면 가장 오래된 시각 (오류 난 도구는 자기 줄에 따로 나옴)
+    $head = if ($jobs.Count) { T 'loading' } elseif ($ok.Count) { (T 'asof') -f $ok[0].ToString('HH:mm') } else { '' }
     $want = @("$(T 'title')   $head")   # '-' 는 구분선
+    $script:rows = @{}   # 줄 번호 -> 사용량 줄 정보 (누르면 요금제 고르기, 카드 그리기)
     $shown = @(Get-Shown)
     if (-not $shown.Count) {
         $want += '-'
@@ -525,7 +562,10 @@ function Get-DataLines {
     }
     foreach ($name in $shown) {
         $want += '-'
-        if ($results.Contains($name)) { $want += @($results[$name] | ForEach-Object { Format-Usage $name $_ }) }
+        if ($results.Contains($name)) {
+            $i = 0; $n = @($results[$name]).Count
+            foreach ($u in $results[$name]) { $rows[$want.Count] = @{ Tool = $name; Usage = $u; Row = $i++; Count = $n }; $want += Format-Usage $name $u }
+        }
         if ($errors.Contains($name)) {
             $want += $name.PadRight(8) + (Get-ErrorText $name) + $(if ($okTime.Contains($name)) { '   ' + ((T 'stale') -f $okTime[$name].ToString('HH:mm')) })
         } elseif (-not $results.Contains($name)) { $want += $name.PadRight(8) + (T 'loading') }
@@ -541,6 +581,8 @@ function Get-ErrorCode([string]$name) {
 }
 
 function Show-Lines {
+    # 요금제 목록이 열려 있으면 갱신이 줄을 새로 만들며 목록을 없애 버리므로, 닫힌 다음에 바꿈 (Set-RowStyle의 Closed)
+    if ($menu.Items | Where-Object { $_.Tag -is [hashtable] -and $_.HasDropDownItems -and $_.DropDown.Visible }) { $script:linesLate = $true; return }
     $want = @(Get-DataLines)
     # 윗부분 사용량 줄만 바꿈 (설정 항목은 그대로 둬야 열린 하위 메뉴가 화면 왼쪽 위로 튀지 않음)
     $have = @($menu.Items)
@@ -557,9 +599,222 @@ function Show-Lines {
         $menu.Items[0].Font = $boldFont
         $script:dataCount = $want.Count
     }
+    Set-RowStyle
     $menu.ResumeLayout()
     if ($menu.Visible) { Set-MenuPlace }   # 열린 메뉴는 내용이 바뀌어도 크기를 다시 안 잡아서 잘림
 }
+
+# ---------- 요금제 카드 ----------
+# 요금제를 고른 도구는 사용량 줄을 카드처럼 그림. 하나도 안 골랐으면 메뉴는 원래 모양 그대로
+# 무늬와 색은 직접 만든 것 (각 회사 로고·브랜드 색을 흉내 내지 않음). 아이콘 막대 색과 맞춤
+$cardZ = & { $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero); $g.DpiX / 96; $g.Dispose() }
+$cardW = [int](600 * $cardZ); $rowH = [int](30 * $cardZ)
+$cardLook = @{
+    Codex  = @{ Accent = '#5B6675'; Metal = '#3A434F', '#4D5865', '#2B323C'; Glow = '#A9B7C9' }
+    Claude = @{ Accent = '#C4622F'; Metal = '#7E3314', '#A34A22', '#662609'; Glow = '#E8793C' }
+    agy    = @{ Accent = '#2F7FD0'; Metal = '#17467F', '#215FA8', '#123763'; Glow = '#3D97F0' }
+}
+# 등급별 글자 색: 이름 / 숫자 / 나머지 / 이름표 글자. 0 = 요금제를 안 고른 도구
+$cardInk = @('#1A1A1A', '#1A1A1A', '#444444', ''), @('#181C20', '#12161A', '#3B434B', '#FFFFFF'), @('#FFFFFF', '#FFFFFF', '#EDF1F5', '#0F172A'), @('#FFF8E6', '#FFE082', '#E4D9BF', '#2A1A00'), @('#FFFFFF', '#D9FFFA', '#DAD6F2', '#24124A')
+$cardFont = @{}
+foreach ($f in @('Text', 13, 'Regular'), @('Name', 13, 'Bold'), @('Num', 16, 'Bold'), @('Plan', 11, 'Bold'), @('Small', 12, 'Regular')) { $cardFont[$f[0]] = New-Object System.Drawing.Font 'Malgun Gothic', ([single]($f[1] * $cardZ)), ([System.Drawing.FontStyle]$f[2]), ([System.Drawing.GraphicsUnit]::Pixel) }
+$cardFmt = @{}
+foreach ($a in 'Near', 'Center', 'Far') { $f = New-Object System.Drawing.StringFormat ([System.Drawing.StringFormat]::GenericTypographic); $f.LineAlignment = 'Center'; $f.FormatFlags = 'NoWrap'; $f.Trimming = 'EllipsisCharacter'; $f.Alignment = $a; $cardFmt[$a] = $f }
+$cardBmp = @{}   # 도구 -> 그려 둔 카드 배경 (모양이 바뀔 때만 다시 그림)
+$shine = -1.0    # 메뉴를 열 때 지나가는 빛의 위치 0~1 (-1 = 없음)
+
+function Get-Tier([string]$name) { $id = $settings["plan$name"]; if ($id) { $plans[$name][$id][1] } else { 0 } }
+function Test-Cards {   # 고대비 테마면 원래 글자 줄로
+    -not [System.Windows.Forms.SystemInformation]::HighContrast -and [bool](Get-Shown | Where-Object { Get-Tier $_ })
+}
+function Get-Argb([string]$hex, [int]$a = 255) { [System.Drawing.Color]::FromArgb($a, [System.Drawing.ColorTranslator]::FromHtml($hex)) }
+function New-Grad($x, $y, $w, $h, $colors, [single]$angle = 0, $at = $null) {
+    $b = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.RectangleF ($x - 1), ($y - 1), ($w + 2), ($h + 2)), $colors[0], $colors[-1], $angle
+    $cb = New-Object System.Drawing.Drawing2D.ColorBlend $colors.Count
+    $cb.Colors = [System.Drawing.Color[]]$colors
+    $cb.Positions = [single[]]$(if ($at) { $at } else { 0..($colors.Count - 1) | ForEach-Object { $_ / ($colors.Count - 1) } })
+    $b.InterpolationColors = $cb; $b
+}
+function New-RoundPath([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) {
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath; $d = $r * 2
+    $p.AddArc($x, $y, $d, $d, 180, 90); $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90); $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90); $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90); $p.CloseFigure(); $p
+}
+
+# 숫자와 리셋 시각 사이 빈 구간에 까는 무늬. Codex 사선 / Claude 물결 아치 / agy 등고선
+function Add-Motif($g, [string]$name, [int]$w, [int]$h, [string]$hex, [int]$a, [single]$dx = 0) {
+    $z = $cardZ; $x0 = 300 * $z; $mw = $w - $x0
+    $b = New-Grad $x0 0 $mw $h @((Get-Argb $hex 0), (Get-Argb $hex $a), (Get-Argb $hex $a), (Get-Argb $hex ($a * 0.3)), (Get-Argb $hex ($a * 0.3))) 0 @(0, 0.2, 0.45, 0.6, 1)
+    $pen = New-Object System.Drawing.Pen $b, ([single](1.3 * $z)); $x0 += $dx
+    switch ($name) {
+        'Codex' { for ($y = $rowH; $y -le $h + 1; $y += $rowH) { for ($i = 0; $i * 9 * $z -lt $mw; $i++) { $len = (0.35, 0.55, 0.75, 0.95, 1.15)[$i % 5] * $rowH; $x = $x0 + $i * 9 * $z; $g.DrawLine($pen, [single]$x, [single]$y, [single]($x + $len * 0.7), [single]($y - $len)) } } }
+        'Claude' { for ($c = $x0 + 30 * $z; $c -lt $w + 30 * $z; $c += 62 * $z) { for ($r = 8 * $z; $r -lt [math]::Max(36 * $z, $h * 0.8); $r += 7 * $z) { $g.DrawArc($pen, [single]($c - $r), [single]($h + 4 * $z - $r), [single](2 * $r), [single](2 * $r), 180, 180) } } }
+        default { for ($j = -2; $j * 7 * $z -lt $h + 14 * $z; $j++) { $g.DrawCurve($pen, [System.Drawing.PointF[]](0..16 | ForEach-Object { New-Object System.Drawing.PointF ($x0 + $_ * $mw / 16), ($z * ($j * 7 + 7 * [math]::Sin($_ * 0.62 + $j * 0.13) + 3 * [math]::Sin($_ * 1.4))) })) } }
+    }
+    $pen.Dispose(); $b.Dispose()
+}
+
+function New-Card([string]$name, [int]$tier, [int]$w, [int]$h) {
+    $z = $cardZ; $look = $cardLook[$name]
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'
+    $edge = New-RoundPath ($z / 2) ($z / 2) ($w - $z) ($h - $z) (5 * $z)
+    $g.SetClip($edge)
+    $bg = switch ($tier) {
+        1 { (Get-Argb '#FFFFFF'), (Mix-Color (Get-Argb $look.Accent) 255 0.92), (Mix-Color (Get-Argb $look.Accent) 255 0.77) }
+        2 { $look.Metal | ForEach-Object { Get-Argb $_ } }
+        3 { (Get-Argb '#0C0D11'), (Get-Argb '#1B1A1E'), (Get-Argb '#101116') }
+        4 { (Get-Argb '#0B0818'), (Get-Argb '#1D1638'), (Get-Argb '#0C1526') }
+    }
+    $b = New-Grad 0 0 $w $h $bg; $g.FillRectangle($b, 0, 0, $w, $h); $b.Dispose()
+    if ($tier -ge 3) {   # 어두운 카드 안쪽의 은은한 빛
+        $p = New-Object System.Drawing.Drawing2D.GraphicsPath; $p.AddEllipse([single]($w * 0.67 - 150 * $z), [single]($h / 2 - 75 * $z), [single](300 * $z), [single](150 * $z))
+        $b = New-Object System.Drawing.Drawing2D.PathGradientBrush $p
+        $b.CenterColor = if ($tier -eq 4) { Get-Argb '#8B6CFF' 105 } else { Get-Argb $look.Glow 80 }; $b.SurroundColors = [System.Drawing.Color[]]@(Get-Argb $look.Glow 0)
+        $g.FillPath($b, $p); $b.Dispose(); $p.Dispose()
+    }
+    switch ($tier) {
+        1 { Add-Motif $g $name $w $h $look.Accent 28 }
+        2 { Add-Motif $g $name $w $h '#FFFFFF' 30 }
+        3 { Add-Motif $g $name $w $h '#F3D37A' 47 }
+        4 {
+            $x = 325 * $z; $lean = $h * 0.55
+            foreach ($hex in '#7CF7E8', '#F9A8D4', '#FDE68A') {   # 오팔빛 띠
+                $b = New-Object System.Drawing.SolidBrush (Get-Argb $hex 44)
+                $g.FillPolygon($b, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF ($x + $lean), 0), (New-Object System.Drawing.PointF ($x + $lean + 20 * $z), 0), (New-Object System.Drawing.PointF ($x + 20 * $z), $h), (New-Object System.Drawing.PointF $x, $h)))
+                $b.Dispose(); $x += 34 * $z
+            }
+            Add-Motif $g $name $w $h '#7CF7E8' 47; Add-Motif $g $name $w $h '#F9A8D4' 38 (1.8 * $z)
+        }
+    }
+    if ($tier -eq 1) { $b = New-Object System.Drawing.SolidBrush (Get-Argb $look.Accent); $g.FillRectangle($b, 0, 0, [single](4 * $z), $h); $b.Dispose() }
+    else { $b = New-Grad 0 0 $w ($h / 2) @((Get-Argb '#FFFFFF' 34), (Get-Argb '#FFFFFF' 5)) 90; $g.FillRectangle($b, 0, 0, $w, [single]($h * 0.45)); $b.Dispose() }   # 윗면 광택
+    $g.ResetClip()
+    if ($tier -eq 1) { $pen = New-Object System.Drawing.Pen (Get-Argb $look.Accent 120), ([single]$z); $g.DrawPath($pen, $edge); $pen.Dispose() }
+    else {   # 은 / 금 / 오팔 테두리
+        $c = switch ($tier) { 2 { '#8794A6', '#F2F6FA', '#9AA7B8', '#E6ECF2', '#7C899B' } 3 { '#94601C', '#FFE39A', '#B7802A', '#FFF3C9', '#94601C' } 4 { '#7CF7E8', '#C4B5FD', '#F9A8D4', '#FDE68A', '#7CF7E8' } }
+        $b = New-Grad 0 0 $w $h @($c | ForEach-Object { Get-Argb $_ }) 8
+        $pw = if ($tier -eq 2) { 1.5 * $z } else { 2 * $z }
+        $p = New-RoundPath ($pw / 2) ($pw / 2) ($w - $pw) ($h - $pw) (5 * $z)
+        $pen = New-Object System.Drawing.Pen $b, ([single]$pw); $g.DrawPath($pen, $p); $pen.Dispose(); $p.Dispose(); $b.Dispose()
+        if ($tier -ge 3) { $p = New-RoundPath (3.5 * $z) (3.5 * $z) ($w - 7 * $z) ($h - 7 * $z) (3 * $z); $pen = New-Object System.Drawing.Pen (Get-Argb '#FFFBE0' 75), ([single](0.8 * $z)); $g.DrawPath($pen, $p); $pen.Dispose(); $p.Dispose() }
+        if ($tier -eq 4) {   # 네 모서리 꺾쇠
+            $pen = New-Object System.Drawing.Pen (Get-Argb '#F4FBFF' 235), ([single](1.6 * $z)); $o = 6 * $z; $n = 7 * $z
+            foreach ($q in @(0, 0, 1, 1), @($w, 0, -1, 1), @(0, $h, 1, -1), @($w, $h, -1, -1)) {
+                $x = $q[0] + $o * $q[2]; $y = $q[1] + $o * $q[3]
+                $g.DrawLines($pen, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF ($x + $n * $q[2]), $y), (New-Object System.Drawing.PointF $x, $y), (New-Object System.Drawing.PointF $x, ($y + $n * $q[3]))))
+            }
+            $pen.Dispose()
+        }
+    }
+    $edge.Dispose(); $g.Dispose()
+    $bmp
+}
+
+function Add-Text($g, [string]$text, [string]$font, $color, $x, $y, $w, $h, [string]$align = 'Near') {
+    $b = New-Object System.Drawing.SolidBrush $color
+    $g.DrawString($text, $cardFont[$font], $b, (New-Object System.Drawing.RectangleF ([single]$x), ([single]$y), ([single]$w), ([single]$h)), $cardFmt[$align]); $b.Dispose()
+}
+
+# 사용량 줄 하나를 그림 ($r = Get-DataLines 가 만든 줄 정보). 여러 줄짜리 카드는 줄마다 자기 부분만 그림
+function Show-CardRow($g, $item) {
+    $z = $cardZ; $r = $item.Tag; $name = $r.Tool; $tier = Get-Tier $name; $ink = $cardInk[$tier]
+    $m = [int](4 * $z); $w = $item.Width - 2 * $m; $h = $r.Count * $rowH; $top = - $r.Row * $rowH
+    $on = $item.Selected -or ($item.HasDropDownItems -and $item.DropDown.Visible)
+    $g.Clear([System.Windows.Forms.ProfessionalColors]::ToolStripDropDownBackground)
+    if ($tier) {
+        $key = "$tier|$w|$h"
+        if (-not $cardBmp[$name] -or $cardBmp[$name].Key -ne $key) { if ($cardBmp[$name]) { $cardBmp[$name].Bmp.Dispose() }; $cardBmp[$name] = @{ Key = $key; Bmp = New-Card $name $tier $w $h } }
+        $g.DrawImageUnscaled($cardBmp[$name].Bmp, $m, $top)
+        if ($shine -ge 0) {   # 비스듬한 빛줄기
+            $sw = 54 * $z; $lean = 0.45; $hex = ('#FFFFFF', '#FFFFFF', '#FFF3C4', '#E9FBFF')[$tier - 1]; $a = (150, 80, 100, 125)[$tier - 1]
+            $x = $m - $sw - $h * $lean + ($w + $sw + $h * $lean) * $shine
+            $s = $g.Save(); $g.SetClip((New-Object System.Drawing.RectangleF ($m + 2 * $z), 0, ($w - 4 * $z), $rowH))
+            $g.TranslateTransform([single]($x + $h * $lean), [single]$top); $q = New-Object System.Drawing.Drawing2D.Matrix; $q.Shear(- $lean, 0); $g.MultiplyTransform($q); $q.Dispose()
+            $b = New-Grad 0 0 $sw $h @((Get-Argb $hex 0), (Get-Argb $hex $a), (Get-Argb $hex 0)); $g.FillRectangle($b, 0, 0, [single]$sw, $h); $b.Dispose(); $g.Restore($s)
+        }
+    }
+    if ($on) { $b = New-Object System.Drawing.SolidBrush $(if ($tier -le 1) { Get-Argb $cardLook[$name].Accent 40 } else { Get-Argb '#FFFFFF' 38 }); $g.FillRectangle($b, ($m + 5 * $z), (3 * $z), ($w - 10 * $z), ($rowH - 6 * $z)); $b.Dispose() }
+    $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
+    $main = Get-Argb $ink[0]; $sub = Get-Argb $ink[2]
+    if ($r.Row -eq 0) {
+        Add-Text $g $name 'Name' $main ($m + 14 * $z) 0 (50 * $z) $rowH
+        if ($tier) {
+            $plan = Get-PlanName $name $settings["plan$name"]
+            $pw = $g.MeasureString($plan, $cardFont.Plan, 1000, $cardFmt.Near).Width + 14 * $z; $px = $m + 64 * $z; $py = 6 * $z; $ph = 18 * $z
+            $c = switch ($tier) { 1 { $cardLook[$name].Accent, $cardLook[$name].Accent } 2 { '#FFFFFF', '#CBD5E1' } 3 { '#FFE9A0', '#C9972B' } 4 { '#E8FFFB', '#EBDDFF', '#FFE1F0' } }
+            $p = New-RoundPath $px $py $pw $ph (4 * $z); $b = New-Grad $px $py $pw $ph @($c | ForEach-Object { Get-Argb $_ }) $(if ($tier -eq 4) { 0 } else { 90 }); $g.FillPath($b, $p); $b.Dispose(); $p.Dispose()
+            Add-Text $g $plan 'Plan' (Get-Argb $ink[3]) $px $py $pw $ph 'Center'
+        }
+    }
+    $label, $num, $word, $reset = Get-RowParts $r.Usage
+    Add-Text $g $label 'Text' $sub ($m + 150 * $z) 0 (124 * $z) $rowH
+    $low = $r.Usage.Left -lt 20; $hot = if ($tier -le 1) { '#D32F1E' } else { '#FF8A75' }   # 20% 아래는 알림과 같은 기준으로 붉게
+    Add-Text $g $num 'Num' (Get-Argb $(if ($low) { $hot } else { $ink[1] })) ($m + 255 * $z) (-1.2 * $z) (62 * $z) $rowH 'Far'
+    # 남은 만큼 켜지는 눈금 20개 (하나가 5%)
+    $on = New-Object System.Drawing.SolidBrush (Get-Argb $(if ($low) { $hot } elseif ($tier -le 1) { $cardLook[$name].Accent } else { ('#FFFFFF', '#FFD76A', '#8CF5E8')[$tier - 2] }))
+    $off = New-Object System.Drawing.SolidBrush $(if ($tier -le 1) { Get-Argb '#1A1A1A' 38 } else { Get-Argb '#FFFFFF' 58 })
+    $g.SmoothingMode = 'None'
+    for ($n = 0; $n -lt 20; $n++) { $th = $(if ($n % 5) { 7 } else { 12 }) * $z; $g.FillRectangle($(if ($n * 5 -lt $r.Usage.Left) { $on } else { $off }), [single]($m + (358 + $n * 3.2) * $z), [single](($rowH - $th) / 2), [single](1.6 * $z), [single]$th) }
+    $g.SmoothingMode = 'AntiAlias'; $on.Dispose(); $off.Dispose()
+    Add-Text $g $word 'Small' $sub ($m + 322 * $z) 0 (40 * $z) $rowH
+    Add-Text $g $reset 'Small' $sub ($w + $m - 178 * $z) 0 (160 * $z) $rowH 'Far'
+}
+
+$menuFrame = & { $m = New-Object System.Windows.Forms.ContextMenuStrip; $m.Font = $menu.Font; $s = 'x' * 60; $i = $m.Items.Add($s); $i.Font = $boldFont; [void]$i.DropDownItems.Add('x'); $m.GetPreferredSize([System.Drawing.Size]::Empty).Width - [System.Windows.Forms.TextRenderer]::MeasureText($s, $boldFont).Width; $m.Dispose() }   # 메뉴 폭에서 글자를 뺀 나머지 (체크 자리, 화살표 등)
+
+# 도구마다 첫 사용량 줄에 요금제 고르는 하위 메뉴를 달고, 카드로 그릴 때는 크기를 맞추고 기본 글자를 끔
+function Set-RowStyle {
+    $script:cardsOn = Test-Cards; $wide = $cardW
+    if ($cardsOn) { for ($k = 1; $k -lt $dataCount; $k++) { if (-not $rows[$k]) { $wide = [math]::Max($wide, [System.Windows.Forms.TextRenderer]::MeasureText($menu.Items[$k].Text, $menu.Font).Width + $menuFrame) } } }   # 긴 오류 줄이 있으면 카드도 그만큼 넓게
+    if ($menuAt -and $wide -gt [System.Windows.Forms.Screen]::FromPoint($menuAt).WorkingArea.Width) { $script:cardsOn = $false }   # 화면이 카드보다 좁으면 원래 글자 줄로
+    for ($k = 0; $k -lt $dataCount; $k++) {
+        $it = $menu.Items[$k]; $r = $rows[$k]
+        if ($it -is [System.Windows.Forms.ToolStripSeparator]) { $it.Tag = if ($cardsOn) { 'gap' }; continue }
+        $it.Tag = $r
+        $key = if ($r -and $r.Row -eq 0) { "plan$($r.Tool)" } else { '' }   # 요금제는 도구마다 하나라서 첫 줄에만
+        if ("$($it.DropDown.Tag)" -ne $key) {   # 새로 생겼거나 다른 줄로 바뀐 자리
+            foreach ($o in @($it.DropDownItems)) { $it.DropDownItems.Remove($o); Remove-MenuItem $o }
+            $new = $null -eq $it.DropDown.Tag; $it.DropDown.Tag = $key
+            if ($key) {
+                $o = [ordered]@{}; foreach ($id in $allowed[$key]) { $o[$id] = if ($id) { Get-PlanName $r.Tool $id } else { T 'plan_none' } }; Add-Choices $it $key $o
+                if ($new) { $it.DropDown.add_Closed({ if ($linesLate) { $script:linesLate = $false; [void]$menu.BeginInvoke([Action] { if ($menu.Visible) { Show-Lines } }) } }) }
+            }
+        }
+        foreach ($o in $it.DropDownItems) { $o.Checked = $o.Tag -eq "$key=$($settings[$key])" }
+        $card = $r -and $cardsOn
+        $it.AccessibleName = $it.Text + $(if ($key -and (Get-Tier $r.Tool)) { "  $(Get-PlanName $r.Tool $settings[$key])" })   # 그림으로만 나오는 요금제 이름을 화면 읽기 프로그램에도
+        $it.AutoSize = -not $card; $it.DisplayStyle = if ($card) { 'None' } else { 'ImageAndText' }
+        if ($card) { $it.Size = New-Object System.Drawing.Size $wide, $rowH }
+    }
+    # 메뉴 폭과 화살표 자리는 가장 긴 글자로 정해짐 -> 카드 폭이 나오게 맨 위 제목 뒤에 빈칸을 붙임
+    if ($cardsOn) { $x = $menu.Items[0]; while ([System.Windows.Forms.TextRenderer]::MeasureText($x.Text, $boldFont).Width -lt $cardW - $menuFrame) { $x.Text += [char]0xA0 } }
+}
+
+$menu.Renderer = New-Object UsageTray.MenuRenderer   # 하위 메뉴도 이걸 물려받음 (화살표 방향 말고는 기본과 같음)
+$menu.Renderer.add_RenderMenuItemBackground({ param($s, $e) if ($cardsOn -and $e.Item.Tag -is [hashtable]) { Show-CardRow $e.Graphics $e.Item } })
+$menu.Renderer.add_RenderArrow({   # 어두운 카드에서 안 보이는 기본 검은 화살표 위에 카드 글자색으로 조금 크게 덧그림
+    param($s, $e)
+    if (-not $cardsOn -or $e.Item.Tag -isnot [hashtable]) { return }
+    $d = if ($e.Direction -eq 'Left') { -$cardZ } else { $cardZ }; $q = $e.ArrowRectangle; $x = $q.Left + $q.Width / 2 - 3 * $d; $y = $q.Top + $q.Height / 2
+    $b = New-Object System.Drawing.SolidBrush (Get-Argb $cardInk[(Get-Tier $e.Item.Tag.Tool)][2])
+    $e.Graphics.FillPolygon($b, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF $x, ($y - 5 * $cardZ)), (New-Object System.Drawing.PointF ($x + 5 * $d), $y), (New-Object System.Drawing.PointF $x, ($y + 5 * $cardZ)))); $b.Dispose()
+})
+$menu.Renderer.add_RenderSeparator({ param($s, $e) if ("$($e.Item.Tag)" -eq 'gap') { $e.Graphics.Clear([System.Windows.Forms.ProfessionalColors]::ToolStripDropDownBackground) } })
+
+# 메뉴를 열 때 카드 위로 빛이 한 번 지나감. 윈도우에서 애니메이션 효과를 껐으면 안 함
+$shineTimer = New-Object System.Windows.Forms.Timer; $shineTimer.Interval = 15
+$shineClock = New-Object System.Diagnostics.Stopwatch
+$shineTimer.add_Tick({
+    $u = $shineClock.ElapsedMilliseconds / 480
+    if ($u -ge 1 -or -not $menu.Visible) { $script:shine = -1.0; $shineTimer.Stop() } else { $script:shine = 1 - [math]::Pow(1 - $u, 3) }
+    for ($k = 0; $k -lt $dataCount; $k++) { if ($menu.Items[$k].Tag -is [hashtable]) { $menu.Items[$k].Invalidate() } }
+})
+function Start-Shine {
+    $on = $true; [void][UsageTray.Native]::SystemParametersInfo(0x1042, 0, [ref]$on, 0)   # SPI_GETCLIENTAREAANIMATION
+    if ($cardsOn -and $on) { $script:shine = 0.0; $shineClock.Restart(); $shineTimer.Start() }
+}
+
+function Open-Menu { $tray.GetType().GetMethod('ShowContextMenu', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($tray, $null) }   # 오른쪽 클릭과 같은 길로 엶
 
 # 메뉴를 항상 같은 자리(누른 곳에서 가장 가까운 화면 구석)에 붙이고, 하위 메뉴는 모두 화면 안쪽으로 열리게 함
 function Set-MenuPlace {
@@ -620,6 +875,7 @@ function Set-Choice($item) {
     if ($k -eq 'interval') { Show-Interval $item.OwnerItem }
     if ($k -in 'lang', 'order') { Build-Menu }   # 도구별 하위 메뉴 순서도 바뀜
     Update-Icon
+    if ($k -like 'plan*') { $script:keepPlace = $true; [void]$menu.BeginInvoke([Action] { Open-Menu }) }   # 바뀐 카드를 바로 보여 주려고 같은 자리에 다시 엶
 }
 $zoom = 3   # 메뉴 미리보기 배율 (아이콘이 작아 구분이 어려워서 크게)
 function Get-TaskbarColor {
@@ -1045,6 +1301,7 @@ $clock.Interval = 60 * 1000
 $clock.add_Tick({
     $theme = Test-LightTheme
     if ($theme -ne $script:light) { $script:light = $theme; Update-Icon }
+    if ($cardsOn -and $menu.Visible) { $menu.Invalidate() }   # 열어 둔 카드의 남은 시간
     if ($jobs.Count) { return }
     $now = Get-Date
     # 자리를 비우면 덜 자주 읽음 (CLI 실행은 CPU·메모리를 꽤 씀): 15분 넘게 -> 최소 15분, 1시간 넘게 -> 1시간. 돌아오면 원래 간격으로
@@ -1079,13 +1336,13 @@ $menu.add_ItemClicked({
         elseif ($tools.Contains($n) -and $errors.Contains($n) -and (Get-ErrorCode $n) -in 'login', 'nosub', 'custom' -and $e.ClickedItem.Text -like "*$(T "err_$(Get-ErrorCode $n)")*") { $menu.Close(); Show-Connect $n }
     }
 })
-$menu.add_Opening({ $script:menuAt = [System.Windows.Forms.Cursor]::Position; if (([datetime]::UtcNow - $lastRefresh).TotalSeconds -gt 60) { Start-Refresh }; $autoItem.Checked = Test-AutostartOn; Show-Lines })
-$menu.add_Opened({ Set-MenuPlace })
+$menu.add_Opening({ if (-not $keepPlace) { $script:menuAt = [System.Windows.Forms.Cursor]::Position }; $script:keepPlace = $false; if (([datetime]::UtcNow - $lastRefresh).TotalSeconds -gt 60) { Start-Refresh }; $autoItem.Checked = Test-AutostartOn; Show-Lines })
+$menu.add_Opened({ Set-MenuPlace; Start-Shine })
 $tray.add_MouseUp({
     param($s, $e)
     # 왼쪽 클릭에도 오른쪽 클릭과 같은 메뉴를 띄움
     if ($e.Button -eq 'Left') {
-        $tray.GetType().GetMethod('ShowContextMenu', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($tray, $null)
+        Open-Menu
     }
 })
 

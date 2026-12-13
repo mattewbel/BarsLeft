@@ -14,6 +14,8 @@ Each bar is one tool.
 
 One cell is 20%. It shows the 5-hour limit by default. Click the icon to see the weekly limit too.
 
+Click a tool's first line in the menu to pick your plan. The tool then shows up as a card, and each plan tier has its own look.
+
 ## Install
 
 1. Download the zip from [here](https://github.com/mattewbel/BarsLeft/releases/latest) and unzip it somewhere permanent.
@@ -28,7 +30,7 @@ To start it with your PC, tick "Start with Windows" in the menu.
 
 Windows 10 or 11, and at least one of these, logged in:
 
-- Claude Code (Pro/Max plan)
+- Claude Code (Pro, Max or Ultra plan)
 - Codex (ChatGPT account)
 - The latest Antigravity CLI (Google account)
 

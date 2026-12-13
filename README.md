@@ -14,6 +14,8 @@ Claude, Codex, Antigravity(agy) 사용량이 얼마나 남았는지 작업 표�
 
 한 칸이 20%예요. 기본은 5시간 한도고, 아이콘을 클릭하면 주간 한도까지 나와요.
 
+메뉴에서 도구의 첫 줄을 누르면 내 요금제를 고를 수 있어요. 고르면 그 도구가 카드 모양으로 바뀌고, 요금제마다 디자인이 달라요.
+
 ## 설치
 
 1. [여기](https://github.com/mattewbel/BarsLeft/releases/latest)서 zip을 받아 계속 둘 폴더에 압축을 풀어요.
@@ -28,7 +30,7 @@ Claude, Codex, Antigravity(agy) 사용량이 얼마나 남았는지 작업 표�
 
 윈도우 10이나 11에서 셋 중 하나 이상 로그인돼 있으면 돼요.
 
-- Claude Code (Pro/Max 구독)
+- Claude Code (Pro, Max, Ultra 구독)
 - Codex (ChatGPT 계정)
 - Antigravity CLI 최신 버전 (Google 계정)
 
