@@ -3,7 +3,7 @@
 # 트레이 아이콘을 클릭하면 Claude Code / Codex / agy 남은 사용량을 보여줍니다. 데이터는 이 PC의 CLI에서만 읽고 어디에도 보내지 않습니다.
 # 실행: Start-BarsLeft.cmd (창 없이 트레이에만 뜸). 검사: powershell -File usage-tray.ps1 -SelfTest
 param([switch]$SelfTest)
-$version = '1.0.6'
+$version = '1.0.7'
 
 # ---------- 백그라운드에서 도는 부분 (CLI 실행 + 출력 해석) ----------
 $lib = @'
@@ -59,14 +59,22 @@ function Test-Usage($u, [string]$raw) {
     [pscustomobject]@{ Error = $code; Detail = $raw }
 }
 
-function Start-Cli([string]$exe, [string]$arguments) {
+function New-CliStartInfo([string]$exe, [string]$arguments, [string]$tool) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     if ($exe -match '\.(cmd|bat)$') { $psi.FileName = $env:ComSpec; $psi.Arguments = "/d /s /c `"`"$exe`" $arguments`"" }
     else { $psi.FileName = $exe; $psi.Arguments = $arguments }
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $env:TEMP
+    if ($tool -eq 'agy' -and $arguments -eq 'usage') {
+        # 사용량 조회에서만 별도 콘솔을 여는 agy 자동 업데이트를 막음. 수동 실행 환경은 유지.
+        $psi.EnvironmentVariables['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
+    }
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-    [Diagnostics.Process]::Start($psi)
+    $psi
+}
+
+function Start-Cli([string]$exe, [string]$arguments, [string]$tool) {
+    [Diagnostics.Process]::Start((New-CliStartInfo $exe $arguments $tool))
 }
 
 function Stop-Cli($p) {
@@ -77,7 +85,7 @@ function Stop-Cli($p) {
 
 # 끝날 때까지 기다리되 $seconds 넘으면 프로세스 트리째 종료
 function Read-Cli([string]$exe, [string]$arguments, [int]$seconds, $pids, [string]$tool) {
-    $p = Start-Cli $exe $arguments; $pids[$tool] = $p.Id
+    $p = Start-Cli $exe $arguments $tool; $pids[$tool] = $p.Id
     try {
         $p.StandardInput.Close()
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()   # 둘 다 읽어야 버퍼가 차서 멈추지 않음
@@ -282,6 +290,12 @@ function Get-IconValue([string]$name) {
 
 if ($SelfTest) {
     $settings.lang = 'ko'
+    $previous = $env:AGY_CLI_DISABLE_AUTO_UPDATE
+    $probe = New-CliStartInfo 'agy.exe' 'usage' 'agy'
+    if ($probe.EnvironmentVariables['AGY_CLI_DISABLE_AUTO_UPDATE'] -cne 'true' -or -not $probe.CreateNoWindow -or $probe.UseShellExecute) { throw 'agy 사용량 조회 창 설정 오류' }
+    foreach ($other in @((New-CliStartInfo 'agy.exe' 'update' 'agy'), (New-CliStartInfo 'claude.exe' 'usage' 'Claude'), (New-CliStartInfo 'codex.exe' 'app-server'))) {
+        if ($other.EnvironmentVariables['AGY_CLI_DISABLE_AUTO_UPDATE'] -cne $previous -or $env:AGY_CLI_DISABLE_AUTO_UPDATE -cne $previous) { throw 'agy 사용량 조회 전용 설정이 다른 실행에 적용됨' }
+    }
     $c = @(Convert-ClaudeUsage "Current session: 48% used 쨌 resets Dec 10, 10:59pm (Asia/Seoul)`nCurrent week (all models): 66% used · resets Dec 13, 3:59am (Asia/Seoul)`nCurrent week (Sonnet only): 10% used · resets Dec 13, 4am (Asia/Seoul)")
     $f = @($c | ForEach-Object { Format-Usage 'Claude' $_ })
     if ($c.Count -ne 3 -or $f[0] -notmatch '5시간  52% 남음   \(12/10 22:59' -or $f[1] -notmatch '주간  34% 남음   \(12/13 03:59' -or $f[2] -notmatch 'Sonnet only 주간  90% .*12/13 04:00') { throw "Claude 해석 오류: $($f -join ' | ')" }
